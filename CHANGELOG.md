@@ -2,7 +2,12 @@
 
 版本号记录在 `VERSION`，并与 `.claude-plugin/plugin.json`、`.codex-plugin/plugin.json`、`plugin.json`、`mcp/AgentRender/AgentRender.csproj` 保持一致（`tests/validate-plugins.ps1` 检查）。渲染结果的 `manifest.json` / `summary.json` 记录生成它的 `toolVersion`。
 
-## 未发布
+## 2.3.0 – 2026-11-30
+
+### 动画 GIF 导出
+- `scripts/export-gif.ps1` 支持从单次渲染结果或有序 PNG 导出循环 GIF。可选择动画步骤、保留采样间隔、指定逐帧时长、裁剪画面与添加首尾停顿。
+- 导出时统一解码为 RGBA，并在发布文件前核对实际帧数。混合像素格式的 PNG 可一起导出，损坏帧或帧数不符会报错。
+- 新增 GIF 导出回归，检查帧数、顺序、颜色、时长、裁剪和损坏帧。
 
 ### 深度审计第一批修正
 - `get_layout`：补 `totalIssueCount`（布局真实条数，与筛选后的 `issueCount` 区分）与 `nodesTruncated`；`kind` 拼错时直接报错并列出可选值（以前返回空列表 + `issueCount: 0`，看起来像「这类问题一个都没有」）；节点被截断时 `note` 不再断言「视图里没有这个元素」。
