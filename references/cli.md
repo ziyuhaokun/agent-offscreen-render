@@ -121,6 +121,30 @@ DPI：进程不感知 DPI，布局与字体度量固定按 96 DPI（与机器缩
 
 授权记录默认在 `%LOCALAPPDATA%\agent-render\trusted-projects.json`（可用环境变量 `AGENT_RENDER_TRUST_FILE` 改位置，兼容旧的 `WPF_RENDER_TRUST_FILE`；默认位置的旧授权库会一次性迁入），绑定配置文件内容的 SHA256。
 
+### `scripts/export-gif.ps1`
+
+用 FFmpeg 将已生成的 PNG 导出成循环 GIF。脚本接受单次渲染结果目录或有序 PNG 路径，输出 JSON 摘要及 GIF 文件。将支持 `-fps_mode`（FFmpeg 5.1 及以上）的 `ffmpeg` 加入 PATH，或用 `-FfmpegPath` 指定可执行文件。
+
+| 参数 | 说明 |
+| --- | --- |
+| `-RenderDir` / `-FramePaths` | 两者任选其一。`-RenderDir` 读取单次渲染的 `summary.json`，默认使用初始截图及后续成功步骤的截图。动画步骤使用全部 `frames`，每个采样帧只取一次。`-FramePaths` 按参数顺序使用 PNG。至少需要两帧，且截图尺寸一致。 |
+| `-Step` | 配合 `-RenderDir` 使用，按给出的步骤名及顺序选帧。只选择这些步骤，每个名称必须唯一且步骤已成功截图。 |
+| `-OutputPath` | 必填，GIF 文件路径。已有目标文件会报错。 |
+| `-FrameDelayMs` | 普通截图和动画步骤末帧的停留时间，默认 80 ms。显式传入时统一覆盖各帧由 `atMs` 算出的间隔。 |
+| `-FrameDurationsMs` | 按最终帧顺序逐帧指定停留时间，覆盖默认时长和 `atMs` 间隔。 |
+| `-StartHoldMs` / `-EndHoldMs` | 给首帧和末帧各增加的停留时间，默认 0 ms。 |
+| `-Crop` | 以截图像素指定裁剪 `宽:高:X:Y`，如 `408:556:12:54`。 |
+| `-FfmpegPath` | 指定 FFmpeg 可执行文件路径。默认在 PATH 查找。 |
+
+```powershell
+.\scripts\export-gif.ps1 -RenderDir $out -Step '展开动画', '收起动画' `
+    -StartHoldMs 300 -EndHoldMs 700 -Crop '408:556:12:54' -OutputPath .\interaction.gif
+
+.\scripts\export-gif.ps1 -FramePaths $orderedPngPaths -FrameDelayMs 40 -OutputPath .\sequence.gif
+```
+
+时间按 GIF 的 10 ms 单位舍入。不同像素格式的 PNG 会先统一解码为 RGBA。脚本在校验 GIF 实际帧数后写入目标路径，遇到损坏的 PNG 或帧数不符会报错。成功时 JSON 包含 `status`、`gif`、`frameCount`、`durationMs` 和 `pixelSize`。
+
 ### `scripts/compare-snapshots.ps1`
 
 比较前后两次渲染，打印 JSON 结果。退出码：`0` 无差异（或在容差内），`1` 有差异。

@@ -30,6 +30,7 @@
 - **为代理设计**：内置 MCP 服务器，作为 Antigravity / Claude Code / Codex 插件一条命令安装；代理调用一次即可拿到截图和 JSON 摘要。
 - **覆盖常见验证场景**：多主题 × 尺寸 × DPI 一次渲染并拼成总览图，修改前后像素对比，截取单个元素。
 - **交互步骤与动画取帧**：按顺序执行展开、输入、点击提交、切换 VisualState、执行命令等动作，每步截图并检查绑定与布局；动画按时刻（如 0 / 150 / 300 ms）取帧，结果可复现。
+- **GIF 导出**：把已取好的动画帧或按序排列的 PNG 编成循环预览，可裁剪到控件区域并添加首尾停顿。 [参数说明](references/cli.md#scriptsexport-gifps1)
 - **兼容面广**：WPF 支持 .NET Framework 4.7.2 / 4.8 / 4.8.1 与 .NET 5 – 10，Avalonia 支持 11.x / 12.x（.NET 8+），WinForms 同样支持 .NET Framework 4.7.2 – 4.8.1 与 .NET 5 – 10，按业务程序集自动识别技术栈、宿主框架与位数（含 x86）。
 - **可以强制执行**：业务项目登记视图后，代理结束本轮回答前会自动渲染改动涉及的页面，有绑定错误时让代理继续修复。
 
@@ -264,6 +265,10 @@ $ui = 'C:\work\MyApp\bin\Debug\net8.0-windows\MyApp.dll'   # 换成你的业务�
 $out = .\scripts\render.ps1 -AssemblyPath $ui -ViewType MyUi.Views.OrderView -DataContextType MyUi.Preview.OrderPreviewVm -Theme dark
 Invoke-Item (Join-Path $out 'snapshot.png')
 
+# 按 animation-steps.json 取帧后导出 GIF（需要 FFmpeg）
+$animationOut = .\scripts\render.ps1 -AssemblyPath $ui -ViewType MyUi.Views.OrderView -Steps .\animation-steps.json
+.\scripts\export-gif.ps1 -RenderDir $animationOut -OutputPath .\interaction.gif
+
 # 多主题 × 多尺寸，返回含 matrix.json 与 overview.png 的目录
 .\scripts\render.ps1 -AssemblyPath $ui -ViewType MyUi.Views.OrderView -Theme light, dark -Size 1280x800, 800x600
 
@@ -350,6 +355,7 @@ flowchart LR
 .\tests\run-tests.ps1                    # 全部端到端用例（需要 .NET 8 与 .NET 10 SDK）
 .\tests\run-tests.ps1 -Quick             # 只跑内置样例与松散 XAML
 .\tests\run-tests.ps1 -Filter 'net472*'  # 按名称筛选；-KeepArtifacts 保留产物
+.\tests\test-export-gif.ps1              # 验证 GIF 选帧、裁剪和时长（需要 FFmpeg 和 ffprobe）
 .\tests\validate-plugins.ps1             # 插件清单、版本号与 skill 链接一致性
 dotnet run --project mcp/AgentRender.Tests -- --root .   # MCP 客户端测试（非 Windows 上只测协议）
 ```

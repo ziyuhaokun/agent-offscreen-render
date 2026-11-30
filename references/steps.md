@@ -62,6 +62,16 @@
 
 **其他动画**：截图时仍在运行的动画会让像素不稳定。`animations: "settle"` 在每次截图前把元素及其样式上由事件触发器启动的 Storyboard 跳到结束状态；代码中 `BeginAnimation` 启动的动画、模板内部的动画不在范围内。默认 `live` 保持原样。
 
+## 导出 GIF
+
+调用 [`export-gif.ps1`](cli.md#scriptsexport-gifps1) 将这些截图制作成循环动图。指定一个动画步骤时，脚本使用 `frames[].atMs` 之间的间隔。使用 `custom` 逐帧取样时，可以用 `-FrameDelayMs` 指定采样间隔，或用 `-FrameDurationsMs` 明确每帧时长。
+
+```powershell
+.\scripts\export-gif.ps1 -RenderDir $out -Step '淡入' -EndHoldMs 600 -OutputPath .\fade.gif
+```
+
+GIF 用于回看采样状态和节奏。现场帧率需要另行实测。
+
 ## 自定义步骤
 
 业务仓库的 `ViewFactory.cs`（经 `factoryFile` / `-FactoryFile` 使用）可选实现：
