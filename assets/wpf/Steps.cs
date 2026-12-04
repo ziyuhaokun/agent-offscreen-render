@@ -68,12 +68,13 @@ internal static class StepRunner
             string status = "ok";
             string? error = null;
             List<KeyValuePair<string, object?>>? capture = null;
+            List<KeyValuePair<string, object?>>? animateLayout = null;
             try
             {
                 dialogs.Begin();
                 if (step.Action == "animate")
                 {
-                    previous = await AnimateAsync(context, config, step, stepDir, previous, frames);
+                    (previous, animateLayout) = await AnimateAsync(context, config, step, stepDir, previous, frames);
                 }
                 else
                 {
@@ -120,6 +121,7 @@ internal static class StepRunner
                 ("bindingIssues", newErrors.Select(Summary).ToList()),
                 ("warnings", warnings), ("dialogs", dialogReports));
             if (capture is not null) report.AddRange(capture);
+            else if (animateLayout is not null) report.AddRange(animateLayout);
             if (frames.Count > 0) report.Add(new("frames", frames));
             reports.Add(report);
         }
@@ -304,8 +306,8 @@ internal static class StepRunner
 
     // ---------- 动画取帧 ----------
 
-    private static async Task<RenderTargetBitmap> AnimateAsync(Context context, StepsConfig config, StepConfig step, string stepDir,
-        RenderTargetBitmap previous, List<object?> frames)
+    private static async Task<(RenderTargetBitmap Bitmap, List<KeyValuePair<string, object?>> Layout)> AnimateAsync(Context context, StepsConfig config,
+        StepConfig step, string stepDir, RenderTargetBitmap previous, List<object?> frames)
     {
         var warnings = new List<object?>();
         var target = step.Element is null ? context.View : Find(context, step, warnings);
@@ -326,20 +328,27 @@ internal static class StepRunner
         // 可控方式开始并暂停，再逐个时刻定位：SeekAlignedToLastTick 同步计算动画值，不依赖真实时钟，结果可复现。
         storyboard.Begin(target, true);
         storyboard.Pause(target);
-        foreach (var ms in times)
+        string? lastFramePath = null;
+        for (var i = 0; i < times.Length; i++)
         {
+            var ms = times[i];
             storyboard.SeekAlignedToLastTick(target, TimeSpan.FromMilliseconds(ms), TimeSeekOrigin.BeginTime);
             context.Root.UpdateLayout();
-            var (frame, current) = Capture(context, config, stepDir, previous, $"frame-{ms:0000}ms", settle: false);
+            var fileName = $"frame-{i:000}-{ms:0000}ms";
+            var (frame, current) = Capture(context, config, stepDir, previous, fileName, settle: false);
             frame.Insert(0, new("atMs", ms));
             frames.Add(frame);
             previous = current;
+            lastFramePath = Path.Combine(stepDir, fileName + ".png");
         }
-        // 最后一帧同时作为该步的截图；动画随后跳到结束状态，后续步骤看到的是动画完成后的画面。
-        File.Copy(Path.Combine(stepDir, $"frame-{times[times.Length - 1]:0000}ms.png"), Path.Combine(stepDir, "snapshot.png"), true);
+        // 最后一帧同时作为该步的截图，并写入与该帧一致的 layout.json 供 get_layout 查询；随后把动画跳到结束状态。
+        if (lastFramePath is not null)
+            File.Copy(lastFramePath, Path.Combine(stepDir, "snapshot.png"), true);
+        var layoutReport = new List<KeyValuePair<string, object?>>();
+        WriteLayout(context, stepDir, layoutReport);
         storyboard.SkipToFill(target);
         await IdleAsync();
-        return previous;
+        return (previous, layoutReport);
     }
 
     // ---------- 等待 ----------
@@ -412,20 +421,22 @@ internal static class StepRunner
         report.Add(new("changedBoundsDip", bounds is { } b
             ? new[] { Math.Round(b.X / scale, 1), Math.Round(b.Y / scale, 1), Math.Round(b.Width / scale, 1), Math.Round(b.Height / scale, 1) }
             : null));
-        if (fileName == "snapshot")
-        {
-            try
-            {
-                var (layout, issueCount) = LayoutReport.Inspect(context.Root, Program.RootToImage(context.Root), context.Width, context.Height, context.Dpi / 96.0);
-                File.WriteAllText(Path.Combine(stepDir, "layout.json"), Json.Write(layout));
-                report.Add(new("layoutIssueCount", issueCount));
-                var issues = layout.FirstOrDefault(pair => pair.Key == "issues").Value as List<object?> ?? [];
-                report.Add(new("layoutIssues", issues.Take(5).OfType<List<KeyValuePair<string, object?>>>().Select(issue =>
-                    $"[{Field(issue, "kind")}] {Field(issue, "element")}：{Field(issue, "message")}").ToList()));
-            }
-            catch (Exception ex) { report.Add(new("layoutReportError", ex.GetType().Name + ": " + ex.Message)); }
-        }
+        if (fileName == "snapshot") WriteLayout(context, stepDir, report);
         return (report, bitmap);
+    }
+
+    private static void WriteLayout(Context context, string stepDir, List<KeyValuePair<string, object?>> report)
+    {
+        try
+        {
+            var (layout, issueCount) = LayoutReport.Inspect(context.Root, Program.RootToImage(context.Root), context.Width, context.Height, context.Dpi / 96.0);
+            File.WriteAllText(Path.Combine(stepDir, "layout.json"), Json.Write(layout));
+            report.Add(new("layoutIssueCount", issueCount));
+            var issues = layout.FirstOrDefault(pair => pair.Key == "issues").Value as List<object?> ?? [];
+            report.Add(new("layoutIssues", issues.Take(5).OfType<List<KeyValuePair<string, object?>>>().Select(issue =>
+                $"[{Field(issue, "kind")}] {Field(issue, "element")}：{Field(issue, "message")}").ToList()));
+        }
+        catch (Exception ex) { report.Add(new("layoutReportError", ex.GetType().Name + ": " + ex.Message)); }
     }
 
     // 逐像素比较两张同尺寸位图，返回变化像素数与外接矩形（像素坐标）。

@@ -207,6 +207,64 @@ public sealed class RenderTools(ScriptRunner runner)
         return new CallToolResult { Content = content };
     }
 
+    [McpServerTool(Name = "export_gif", Title = "Export animation GIF", ReadOnly = false, Destructive = false, OpenWorld = false)]
+    [Description("用 FFmpeg（5.1+）将单次渲染的动画帧 / 步骤截图或有序 PNG 合成循环 GIF。支持按 x:Name 自动裁剪（element）、缩放（maxWidth）、"
+        + "调色板模式（paletteMode: full / diff）、抖动算法（dither）与静止帧合并（mergeStaticFrames）。输出文件路径不能已存在。")]
+    public async Task<CallToolResult> ExportGif(
+        [Description("输出 .gif 文件的绝对路径；目标文件不能已存在")] string outputPath,
+        [Description("单次渲染结果目录（render_view 返回的 outDir）；与 framePaths 二选一")] string? renderDir = null,
+        [Description("配合 renderDir 使用，按顺序选出要导出的步骤名")] string[]? step = null,
+        [Description("配合 renderDir 使用，按 x:Name 自动裁剪到该控件区域；与 crop 互斥")] string? element = null,
+        [Description("配合 element 使用，四周扩展留白（DIP），默认 0")] int? padding = null,
+        [Description("有序 PNG 路径数组；与 renderDir 二选一")] string[]? framePaths = null,
+        [Description("普通截图和动画末帧停留毫秒数（10–60000，默认 80）；显式传入时会覆盖 atMs 计算出的帧间隔")] int? frameDelayMs = null,
+        [Description("按最终帧顺序逐帧指定停留毫秒数（10–60000）")] int[]? frameDurationsMs = null,
+        [Description("首帧额外停留毫秒数，默认 0")] int? startHoldMs = null,
+        [Description("末帧额外停留毫秒数，默认 0")] int? endHoldMs = null,
+        [Description("手动像素裁剪 W:H:X:Y；与 element 互斥")] string? crop = null,
+        [Description("最大宽度（像素），超出时按比例缩放（16–6000）")] int? maxWidth = null,
+        [Description("调色板策略：full（全局调色板，默认）或 diff（优先分配给变化区域）")] string? paletteMode = null,
+        [Description("抖动算法：bayer（默认）/ floyd_steinberg / sierra2_4a / none")] string? dither = null,
+        [Description("是否合并相邻像素完全相同的静止帧（累加停留时间）")] bool? mergeStaticFrames = null,
+        [Description("FFmpeg 可执行文件绝对路径（需 5.1+）；省略时从 PATH 查找")] string? ffmpegPath = null,
+        CancellationToken cancellationToken = default)
+    {
+        var hasRenderDir = !string.IsNullOrWhiteSpace(renderDir);
+        var hasFramePaths = framePaths is { Length: > 0 };
+        if (hasRenderDir == hasFramePaths)
+            return Error("renderDir 与 framePaths 必须二选一。");
+        if ((RelativePathError(("outputPath", outputPath), ("renderDir", renderDir), ("ffmpegPath", ffmpegPath))
+            ?? RelativePathError("framePaths", framePaths)) is { } pathError)
+            return Error(pathError);
+
+        var arguments = new Dictionary<string, object?>
+        {
+            ["OutputPath"] = outputPath,
+            ["RenderDir"] = hasRenderDir ? renderDir : null,
+            ["Step"] = step is { Length: > 0 } ? step : null,
+            ["Element"] = string.IsNullOrWhiteSpace(element) ? null : element,
+            ["Padding"] = padding,
+            ["FramePaths"] = hasFramePaths ? framePaths : null,
+            ["FrameDelayMs"] = frameDelayMs,
+            ["FrameDurationsMs"] = frameDurationsMs is { Length: > 0 } ? frameDurationsMs : null,
+            ["StartHoldMs"] = startHoldMs,
+            ["EndHoldMs"] = endHoldMs,
+            ["Crop"] = string.IsNullOrWhiteSpace(crop) ? null : crop,
+            ["MaxWidth"] = maxWidth,
+            ["PaletteMode"] = string.IsNullOrWhiteSpace(paletteMode) ? null : paletteMode,
+            ["Dither"] = string.IsNullOrWhiteSpace(dither) ? null : dither,
+            ["MergeStaticFrames"] = mergeStaticFrames == true ? true : null,
+            ["FfmpegPath"] = string.IsNullOrWhiteSpace(ffmpegPath) ? null : ffmpegPath,
+        };
+        var result = await runner.RunAsync(Path.Combine("scripts", "export-gif.ps1"), arguments, TimeSpan.FromMinutes(5), cancellationToken);
+        JsonNode? exported = null;
+        if (result.Error is null && result.Output.Length > 0)
+        {
+            try { exported = JsonNode.Parse(string.Join("\n", result.Output)); } catch (JsonException) { }
+        }
+        return exported is null ? ScriptFailure(result) : new CallToolResult { Content = [Text(exported)] };
+    }
+
     [McpServerTool(Name = "get_layout", Title = "Query WPF layout", ReadOnly = true, Idempotent = true, OpenWorld = false)]
     [Description("读取一次渲染的 layout.json 并筛选：布局问题（可按 kind 过滤），以及名称或文本匹配 element 的元素及其子树（DIP 坐标 [x,y,w,h]，截图坐标）。"
         + "用于定位 layoutIssues 或 compare_snapshots 变化区域对应的元素，不必读取整个视觉树。")]

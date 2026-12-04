@@ -33,7 +33,7 @@ Skill 被单独复制到其他目录时必须设置 `AGENT_RENDER_ROOT`；不要
 | 读取业务预设 | `list_views` | 需要业务根的绝对 `config` |
 | 按预设或单次渲染 | `render_view` | 支持 `config`、`preset`、`factoryFile`、`steps`；不传视图参数会按默认技术栈渲染内置样例 |
 | 直接程序集的多主题 / 尺寸 / DPI | `render_matrix` | 不支持 `config`、`preset`、`factoryFile`、`steps`；预设多组合使用 `render_view` 或 `render.ps1` |
-| 导出动画 GIF | — | `export-gif.ps1` 将单次渲染的动画帧或有序 PNG 合成 GIF，需要 FFmpeg |
+| 导出动画 GIF | `export_gif` | 也可用脚本 `export-gif.ps1`；支持 `element` 自动裁剪、`maxWidth` 缩放与 `mergeStaticFrames`，需要 FFmpeg 5.1+ |
 | 前后对比 | `compare_snapshots` | 脚本为 `compare-snapshots.ps1` |
 | 查询布局树 | `get_layout` | 读取某次渲染的 `layout.json` |
 | 环境自检 | `self_test` | 或运行 `{仓库根}\tests\run-tests.ps1 -Quick` |
@@ -64,7 +64,7 @@ WinForms 同样只支持初始截图、尺寸 / DPI、绑定与布局检查、�
 ## 需要时再走
 
 - **交互**：用 `steps` 验证展开、输入、点击、Tab、VisualState 和动画。步骤不能与多个主题 / 尺寸 / DPI 同时使用；用 `waitFor` 等明确完成信号，不要只靠 `waitMs`。默认主题 `IsMouseOver` / `IsPressed` 触发器离屏截不到，`state` 会明确报错。动作会运行真实业务代码，只对样例 VM / stub 服务执行。写法见 `{仓库根}\references\steps.md`。
-- **动画交付**：完成取帧后，用 `{仓库根}\scripts\export-gif.ps1 -RenderDir <渲染结果目录> -Step <步骤名> -OutputPath <GIF 路径>`。`animate` 步骤默认沿用 `atMs` 帧间隔，自定义固定间隔取帧可传 `-FrameDelayMs`。用 `-Crop 宽:高:X:Y` 聚焦控件区域。交付前检查首帧、展开态、回收态及 GIF 时长。参数见 `{仓库根}\references\cli.md`。
+- **动画交付**：`animate.atMs` 支持数组或 `{ fromMs, toMs, stepMs | fps }` 采样区间。完成取帧后，可用 MCP `export_gif` 或 `{仓库根}\scripts\export-gif.ps1 -RenderDir <渲染结果目录> -Step <步骤名> -OutputPath <GIF 路径>` 导出循环动图；用 `element`（脚本 `-Element`）按 `x:Name` 自动裁剪控件区域，`maxWidth` 控制尺寸，`paletteMode: "diff"` 优化局部动画色彩，`mergeStaticFrames: true` 合并静止帧。交付前检查首帧、展开态、回收态及 GIF 时长。参数见 `{仓库根}\references\cli.md`。
 - **改动对比**：改前后保持机器、字体、资源、样例数据、尺寸、主题、DPI 和动画状态一致，再用 `compare_snapshots`。查看 `changedBoundsDip`、`environmentDifferences` 和差异图。
 - **一次性探查**：用 `{仓库根}\scripts\new-agent-harness.ps1 -Stack wpf|avalonia|winforms` 生成工程，再用 `invoke-agent-render.ps1 -HarnessDir` 渲染；异步页面在 `ViewFactory.WaitUntilReadyAsync` / `WaitUntilReady` 等明确完成信号。
 

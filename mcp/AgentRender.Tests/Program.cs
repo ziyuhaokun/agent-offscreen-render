@@ -37,7 +37,7 @@ await using var client = await McpClient.CreateAsync(new StdioClientTransport(ne
 
 var toolList = await client.ListToolsAsync();
 var tools = toolList.Select(tool => tool.Name).OrderBy(name => name).ToArray();
-Check("tools/list", tools.SequenceEqual(new[] { "compare_snapshots", "get_layout", "list_views", "render_matrix", "render_view", "self_test" }), string.Join(",", tools));
+Check("tools/list", tools.SequenceEqual(new[] { "compare_snapshots", "export_gif", "get_layout", "list_views", "render_matrix", "render_view", "self_test" }), string.Join(",", tools));
 // 会构建、运行业务代码或写文件的工具不能声明只读，否则客户端可能据此自动批准。
 var readOnly = toolList.Where(tool => tool.ProtocolTool.Annotations?.ReadOnlyHint == true).Select(tool => tool.Name).OrderBy(name => name).ToArray();
 Check("只有查询类工具声明只读", readOnly.SequenceEqual(new[] { "get_layout", "list_views" }), string.Join(",", readOnly));
@@ -94,11 +94,49 @@ else
         var stepsResult = await Call("render_view", new()
         {
             ["assemblyPaths"] = new[] { sample }, ["viewType"] = "SampleViews.InteractionView",
-            ["steps"] = JsonNode.Parse("""[{ "name": "expand", "set": { "element": "DetailsExpander", "property": "IsExpanded", "value": true } }]"""),
+            ["steps"] = JsonNode.Parse("""
+                [
+                  { "name": "expand", "set": { "element": "DetailsExpander", "property": "IsExpanded", "value": true } },
+                  { "name": "fade", "animate": { "storyboard": "FadeIn", "atMs": { "fromMs": 0, "toMs": 300, "stepMs": 150 } } }
+                ]
+                """),
         });
         var stepsSummary = Json(stepsResult);
-        Check("render_view 交互步骤：每步摘要与总览图", stepsResult.IsError != true && (stepsSummary?["steps"] as JsonArray)?.Count == 1
+        Check("render_view 交互步骤：每步摘要与总览图", stepsResult.IsError != true && (stepsSummary?["steps"] as JsonArray)?.Count == 2
             && stepsSummary?["steps"]?[0]?["status"]?.GetValue<string>() == "ok" && Images(stepsResult) == 2, Texts(stepsResult));
+
+        var badGifArgs = await Call("export_gif", new() { ["outputPath"] = Path.Combine(root, "bad.gif"), ["renderDir"] = outDir, ["framePaths"] = new[] { Path.Combine(outDir, "snapshot.png") } });
+        Check("export_gif 对 renderDir 与 framePaths 同时传入报错", badGifArgs.IsError == true && Texts(badGifArgs).Contains("二选一"), Texts(badGifArgs));
+
+        var hasFfmpeg = (Environment.GetEnvironmentVariable("PATH") ?? "")
+            .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
+            .Any(dir => File.Exists(Path.Combine(dir, "ffmpeg.exe")) || File.Exists(Path.Combine(dir, "ffmpeg")));
+        var stepsOutDir = stepsSummary?["outDir"]?.GetValue<string>();
+        if (hasFfmpeg && !string.IsNullOrEmpty(stepsOutDir))
+        {
+            var gifOut = Path.Combine(Path.GetTempPath(), $"agent-render-mcp-{Guid.NewGuid():N}.gif");
+            try
+            {
+                var gifResult = await Call("export_gif", new()
+                {
+                    ["outputPath"] = gifOut,
+                    ["renderDir"] = stepsOutDir,
+                    ["step"] = new[] { "fade" },
+                    ["element"] = "DetailsExpander",
+                    ["padding"] = 4,
+                    ["maxWidth"] = 400,
+                });
+                var gifJson = Json(gifResult);
+                Check("export_gif：导出动画步骤并按控件自动裁剪", gifResult.IsError != true
+                    && gifJson?["status"]?.GetValue<string>() == "ok"
+                    && gifJson?["frameCount"]?.GetValue<int>() == 3
+                    && File.Exists(gifOut), Texts(gifResult));
+            }
+            finally
+            {
+                if (File.Exists(gifOut)) File.Delete(gifOut);
+            }
+        }
 
         var broken = await Call("render_view", new()
         {
@@ -144,7 +182,7 @@ await using (var codexClient = await McpClient.CreateAsync(new StdioClientTransp
 })))
 {
     var codexTools = await codexClient.ListToolsAsync();
-    Check("Codex 启动方式：tools/list", codexTools.Count == 6, string.Join(",", codexTools.Select(tool => tool.Name)));
+    Check("Codex 启动方式：tools/list", codexTools.Count == 7, string.Join(",", codexTools.Select(tool => tool.Name)));
     var relative = await codexClient.CallToolAsync("list_views", new Dictionary<string, object?> { ["config"] = "." });
     Check("Codex 启动方式：相对路径明确报错", relative.IsError == true && Texts(relative).Contains("绝对路径"), Texts(relative));
 }

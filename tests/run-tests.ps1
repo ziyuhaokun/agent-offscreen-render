@@ -403,6 +403,9 @@ function Test-Steps($case) {
     if ($frames.Count -ne 3 -or -not $frames[1].changedBoundsDip -or -not $frames[2].changedBoundsDip) {
         $failures.Add("淡入应得到 3 帧且第 2、3 帧各有变化：$($frames.Count) 帧，变化 $(@($frames | ForEach-Object { $_.changedPixels }) -join ',')")
     }
+    if ($frames.Count -gt 0 -and -not (Test-Path -LiteralPath (Join-Path (Split-Path $frames[0].snapshot -Parent) 'layout.json'))) {
+        $failures.Add('animate 步骤应生成与末帧对应的 layout.json')
+    }
     $dialog = @($byName.dialog.dialogs)
     if ($dialog.Count -ne 1 -or $dialog[0].kind -ne 'window' -or $dialog[0].title -ne 'Confirm' -or -not (Test-Path -LiteralPath "$($dialog[0].snapshot)")) { $failures.Add("应截取并关闭 Confirm 对话框：$($dialog | ConvertTo-Json -Compress)") }
     if (-not (Test-StepText $byName.dialog 'Dialog closed')) { $failures.Add('对话框关闭后业务代码应继续执行（Status = Dialog closed）') }
@@ -430,6 +433,21 @@ function Test-StepsLayoutOnly($case) {
     }
     $hash = { param($run) @($run.Steps[1].frames | ForEach-Object { (Get-FileHash -LiteralPath $_.snapshot -Algorithm SHA256).Hash }) -join ',' }
     if ((& $hash $first) -ne (& $hash $second)) { $failures.Add('两次渲染的动画帧应完全一致') }
+
+    # 区间采样语法糖 + 重复时刻不覆盖：fromMs..toMs 按 stepMs 展开为 [0, 150, 300]；重复 [0, 150, 150, 300] 应得到 4 张独立文件。
+    $rangeRun = Invoke-Steps "$($case.Name)-range" 'net8' @(
+        @{ name = 'expand'; set = @{ element = 'DetailsExpander'; property = 'IsExpanded'; value = $true } }
+        @{ name = 'fade-range'; animate = @{ storyboard = 'FadeIn'; atMs = @{ fromMs = 0; toMs = 300; stepMs = 150 } } }
+        @{ name = 'fade-dup'; animate = @{ storyboard = 'FadeIn'; atMs = @(0, 150, 150, 300) } }
+    )
+    if ($rangeRun.Summary.status -ne 'ok') { $failures.Add("区间采样失败：$($rangeRun.Summary.error -join '; ')") }
+    else {
+        $rangeFrames = @($rangeRun.Steps[1].frames)
+        $dupFrames = @($rangeRun.Steps[2].frames)
+        $dupPaths = @($dupFrames | ForEach-Object { $_.snapshot } | Select-Object -Unique)
+        if ("$(@($rangeFrames | ForEach-Object { $_.atMs }) -join ',')" -ne '0,150,300') { $failures.Add('atMs 区间展开应为 0,150,300') }
+        if ($dupFrames.Count -ne 4 -or $dupPaths.Count -ne 4) { $failures.Add("重复 atMs 应生成 4 个互不覆盖的文件，实际 $($dupPaths.Count)") }
+    }
     $failures
 }
 

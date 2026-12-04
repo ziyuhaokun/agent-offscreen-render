@@ -2,6 +2,13 @@
 
 版本号记录在 `VERSION`，并与 `.claude-plugin/plugin.json`、`.codex-plugin/plugin.json`、`plugin.json`、`mcp/AgentRender/AgentRender.csproj` 保持一致（`tests/validate-plugins.ps1` 检查）。渲染结果的 `manifest.json` / `summary.json` 记录生成它的 `toolVersion`。
 
+## 2.4.0 – 2026-12-03
+
+### 动画抽帧与 GIF 导出增强
+- 新增 MCP 工具 `export_gif`，支持通过 MCP 直接将单次渲染动画帧、步骤截图或有序 PNG 导出为循环 GIF。
+- `scripts/export-gif.ps1`（及 `export_gif`）新增按控件 `x:Name` 自动裁剪（`-Element` / `-Padding`）、等比缩放（`-MaxWidth`）、调色板模式（`-PaletteMode full|diff`）、抖动算法（`-Dither`）与静止帧合并（`-MergeStaticFrames`）；阶段一解码归一化改用无压缩 `pam` 中间帧以减少 I/O 与压缩耗时。
+- 交互步骤 `animate.atMs` 支持区间采样对象 `{ fromMs?, toMs, stepMs | fps }`（最多展开 300 帧）；动画帧文件名增加序号前缀（`frame-000-0150ms.png`）避免重复时刻覆盖，并为 `animate` 步骤补充对应 `layout.json`。
+
 ## 2.3.0 – 2026-11-30
 
 ### 动画 GIF 导出

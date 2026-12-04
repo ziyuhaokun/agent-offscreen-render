@@ -123,27 +123,32 @@ DPI：进程不感知 DPI，布局与字体度量固定按 96 DPI（与机器缩
 
 ### `scripts/export-gif.ps1`
 
-用 FFmpeg 将已生成的 PNG 导出成循环 GIF。脚本接受单次渲染结果目录或有序 PNG 路径，输出 JSON 摘要及 GIF 文件。将支持 `-fps_mode`（FFmpeg 5.1 及以上）的 `ffmpeg` 加入 PATH，或用 `-FfmpegPath` 指定可执行文件。
+用 FFmpeg 将已生成的 PNG 导出成循环 GIF（对应 MCP 工具 `export_gif`）。脚本接受单次渲染结果目录或有序 PNG 路径，输出 JSON 摘要及 GIF 文件。将支持 `-fps_mode`（FFmpeg 5.1 及以上）的 `ffmpeg` 加入 PATH，或用 `-FfmpegPath` 指定可执行文件。
 
 | 参数 | 说明 |
 | --- | --- |
 | `-RenderDir` / `-FramePaths` | 两者任选其一。`-RenderDir` 读取单次渲染的 `summary.json`，默认使用初始截图及后续成功步骤的截图。动画步骤使用全部 `frames`，每个采样帧只取一次。`-FramePaths` 按参数顺序使用 PNG。至少需要两帧，且截图尺寸一致。 |
 | `-Step` | 配合 `-RenderDir` 使用，按给出的步骤名及顺序选帧。只选择这些步骤，每个名称必须唯一且步骤已成功截图。 |
+| `-Element` / `-Padding` | 配合 `-RenderDir` 使用，按 `x:Name` 读取布局矩形并结合 DPI 自动计算裁剪区域（`-Padding` 可在四周扩展 DIP 留白，默认 `0`）；与 `-Crop` 互斥。 |
 | `-OutputPath` | 必填，GIF 文件路径。已有目标文件会报错。 |
 | `-FrameDelayMs` | 普通截图和动画步骤末帧的停留时间，默认 80 ms。显式传入时统一覆盖各帧由 `atMs` 算出的间隔。 |
 | `-FrameDurationsMs` | 按最终帧顺序逐帧指定停留时间，覆盖默认时长和 `atMs` 间隔。 |
 | `-StartHoldMs` / `-EndHoldMs` | 给首帧和末帧各增加的停留时间，默认 0 ms。 |
-| `-Crop` | 以截图像素指定裁剪 `宽:高:X:Y`，如 `408:556:12:54`。 |
+| `-Crop` | 以截图像素指定裁剪 `宽:高:X:Y`，如 `408:556:12:54`；与 `-Element` 互斥。 |
+| `-MaxWidth` | 最大宽度（像素，16–6000）；超出时使用 Lanczos 按比例缩放。 |
+| `-PaletteMode` | 调色板策略：`full`（默认，整段统一全局调色板）或 `diff`（优先分配给帧间变化区域，适合大背景下的局部动效）。 |
+| `-Dither` | 抖动算法：`bayer`（默认，`bayer_scale=3`）、`floyd_steinberg`、`sierra2_4a` 或 `none`。 |
+| `-MergeStaticFrames` | 合并相邻像素完全相同的帧并累加停留时间，缩小体积并加速编码。 |
 | `-FfmpegPath` | 指定 FFmpeg 可执行文件路径。默认在 PATH 查找。 |
 
 ```powershell
 .\scripts\export-gif.ps1 -RenderDir $out -Step '展开动画', '收起动画' `
-    -StartHoldMs 300 -EndHoldMs 700 -Crop '408:556:12:54' -OutputPath .\interaction.gif
+    -Element 'OrderCard' -Padding 8 -MaxWidth 640 -PaletteMode diff -EndHoldMs 600 -OutputPath .\interaction.gif
 
-.\scripts\export-gif.ps1 -FramePaths $orderedPngPaths -FrameDelayMs 40 -OutputPath .\sequence.gif
+.\scripts\export-gif.ps1 -FramePaths $orderedPngPaths -FrameDelayMs 40 -MergeStaticFrames -OutputPath .\sequence.gif
 ```
 
-时间按 GIF 的 10 ms 单位舍入。不同像素格式的 PNG 会先统一解码为 RGBA。脚本在校验 GIF 实际帧数后写入目标路径，遇到损坏的 PNG 或帧数不符会报错。成功时 JSON 包含 `status`、`gif`、`frameCount`、`durationMs` 和 `pixelSize`。
+时间按 GIF 的 10 ms 单位累加舍入以避免漂移。不同像素格式的 PNG 会先统一解码为无压缩 RGBA（PAM）中间帧，再生成调色板与 GIF。脚本在校验 GIF 实际帧数后写入目标路径，遇到损坏的 PNG 或帧数不符会报错。成功时 JSON 包含 `status`、`gif`、`frameCount`、`sourceFrameCount`、`durationMs`、`pixelSize` 和 `crop`。
 
 ### `scripts/compare-snapshots.ps1`
 

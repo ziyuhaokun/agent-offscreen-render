@@ -52,22 +52,24 @@
 
 ```json
 { "name": "淡入", "animate": { "storyboard": "FadeIn", "atMs": [0, 150, 300] } }
-{ "name": "加载动画", "animate": { "element": "Spinner", "trigger": "Loaded", "atMs": [0, 500] } }
+{ "name": "均匀采样", "animate": { "storyboard": "FadeIn", "atMs": { "fromMs": 0, "toMs": 300, "fps": 20 } } }
+{ "name": "加载动画", "animate": { "element": "Spinner", "trigger": "Loaded", "atMs": { "fromMs": 0, "toMs": 500, "stepMs": 100 } } }
 ```
 
 - `storyboard`：在 `element`（缺省为视图根元素）及其上级的资源中按 key 查找；`trigger`：取该元素（或其样式）上对应事件的 `EventTrigger` 中的 `BeginStoryboard`。
+- `atMs` 支持显式毫秒数组，或 `{ fromMs?, toMs, stepMs | fps }` 区间对象（单步最多展开 300 帧，`fps` 范围 `(0, 100]`，`fromMs` 缺省为 `0`，末帧始终包含 `toMs`）。
 - 以可控方式开始并暂停 Storyboard，再逐个时刻用 `SeekAlignedToLastTick` 定位后截图：动画值同步计算，不依赖真实时钟，同样的输入得到同样的像素。
-- 每帧输出 `frame-0150ms.png`；最后一帧同时是该步的 `snapshot.png`。取帧后动画跳到结束状态，后续步骤看到的是动画完成后的画面。
+- 每帧输出 `frame-000-0150ms.png`（带帧序号前缀，避免重复 `atMs` 互相覆盖）；最后一帧同时是该步的 `snapshot.png` 并生成对应 `layout.json`。取帧后动画跳到结束状态，后续步骤看到的是动画完成后的画面。
 - 只说明“某时刻的样子”，不说明帧率与流畅度。
 
 **其他动画**：截图时仍在运行的动画会让像素不稳定。`animations: "settle"` 在每次截图前把元素及其样式上由事件触发器启动的 Storyboard 跳到结束状态；代码中 `BeginAnimation` 启动的动画、模板内部的动画不在范围内。默认 `live` 保持原样。
 
 ## 导出 GIF
 
-调用 [`export-gif.ps1`](cli.md#scriptsexport-gifps1) 将这些截图制作成循环动图。指定一个动画步骤时，脚本使用 `frames[].atMs` 之间的间隔。使用 `custom` 逐帧取样时，可以用 `-FrameDelayMs` 指定采样间隔，或用 `-FrameDurationsMs` 明确每帧时长。
+调用 MCP 工具 `export_gif` 或 [`export-gif.ps1`](cli.md#scriptsexport-gifps1) 将这些截图制作成循环动图。指定一个动画步骤时，脚本使用 `frames[].atMs` 之间的间隔。使用 `custom` 逐帧取样时，可以用 `-FrameDelayMs` 指定采样间隔，或用 `-FrameDurationsMs` 明确每帧时长；配合 `-Element`（及可选 `-Padding`）可按控件 `x:Name` 自动裁剪，`-MaxWidth` 可控制缩放宽度，`-PaletteMode diff` 适合局部动效，`-MergeStaticFrames` 可合并相邻静止帧。
 
 ```powershell
-.\scripts\export-gif.ps1 -RenderDir $out -Step '淡入' -EndHoldMs 600 -OutputPath .\fade.gif
+.\scripts\export-gif.ps1 -RenderDir $out -Step '淡入' -Element 'Toast' -Padding 8 -EndHoldMs 600 -OutputPath .\fade.gif
 ```
 
 GIF 用于回看采样状态和节奏。现场帧率需要另行实测。

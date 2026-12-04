@@ -76,6 +76,42 @@ try {
     $null = & $exporter -RenderDir $render -FrameDelayMs 40 -Crop '128:96:8:4' -OutputPath $all
     Assert-GifFrames $all @(40, 40, 40, 40) '128x96'
 
+    # 验证 -Element + -Padding 按 DPI（144 DPI = 1.5x）自动裁剪，以及 -MaxWidth 缩放与 -PaletteMode diff。
+    @{ dpi = 144 } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $render 'manifest.json') -Encoding utf8
+    @{ nodes = @(
+        @{ name = 'TargetCard'; rect = @(10.0, 20.0, 80.0, 40.0) }
+    ) } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $render 'steps/layout.json') -Encoding utf8
+    $autoCrop = Join-Path $ArtifactsDir '自动裁剪.gif'
+    $autoResult = & $exporter -RenderDir $render -Step '展开' -Element 'TargetCard' -Padding 4 -MaxWidth 66 `
+        -PaletteMode diff -Dither floyd_steinberg -OutputPath $autoCrop | ConvertFrom-Json
+    # 80×1.5=120 + 左右各 4×1.5=6 -> 132×72，再按 MaxWidth=66 等比缩成 66×36。
+    if ($autoResult.crop -ne '132:72:9:24' -or $autoResult.pixelSize -ne '66x36') {
+        throw "自动裁剪或缩放结果不符：$($autoResult | ConvertTo-Json -Compress)"
+    }
+    Assert-GifFrames $autoCrop @(30, 70, 80) '66x36'
+
+    # 验证 -MergeStaticFrames 合并相邻相同帧并累加时长。
+    $merged = Join-Path $ArtifactsDir '合并静止帧.gif'
+    $mergedResult = & $exporter -FramePaths $a, $a, $b, $b -FrameDurationsMs 30, 50, 40, 60 `
+        -MergeStaticFrames -Dither none -OutputPath $merged | ConvertFrom-Json
+    if ($mergedResult.frameCount -ne 2 -or $mergedResult.sourceFrameCount -ne 4) {
+        throw "静止帧合并摘要不符：$($mergedResult | ConvertTo-Json -Compress)"
+    }
+    Assert-GifFrames $merged @(80, 100) "$((& $ffprobe -v error -show_entries stream=width -of default=nw=1:nk=1 $a).Trim())x$((& $ffprobe -v error -show_entries stream=height -of default=nw=1:nk=1 $a).Trim())"
+
+    try {
+        & $exporter -FramePaths $a, $a -MergeStaticFrames -OutputPath (Join-Path $ArtifactsDir '全静止.gif')
+        throw '全静止帧合并后不足两帧应报错。'
+    } catch {
+        if ($_.Exception.Message -notlike '*不足两帧*') { throw }
+    }
+    try {
+        & $exporter -RenderDir $render -Element 'TargetCard' -Crop '32:32:0:0' -OutputPath (Join-Path $ArtifactsDir '互斥.gif')
+        throw '-Element 与 -Crop 互斥应报错。'
+    } catch {
+        if ($_.Exception.Message -notlike '*不能同时使用*') { throw }
+    }
+
     $mixedPaths = @(foreach ($image in @(
         @{ Name = 'red'; Format = 'rgb24' }
         @{ Name = 'lime'; Format = 'rgba' }

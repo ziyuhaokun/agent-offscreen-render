@@ -37,6 +37,46 @@ function ConvertTo-StepElement($Element, [string]$Where) {
     $result
 }
 
+function Expand-AnimateAtMs($AtMs, [string]$Where) {
+    if ($null -eq $AtMs) { return @() }
+    if ($AtMs -is [array]) {
+        if ($AtMs.Count -gt 300) { throw "${Where} 的 animate.atMs 最多 300 帧（当前 $($AtMs.Count)）。" }
+        return @($AtMs | ForEach-Object { [int]$_ })
+    }
+    if ($AtMs -isnot [System.Collections.IDictionary]) {
+        throw "${Where} 的 animate.atMs 应为毫秒数组或 { fromMs, toMs, stepMs | fps } 对象。"
+    }
+    $extra = @($AtMs.Keys | Where-Object { $_ -notin 'fromMs', 'toMs', 'stepMs', 'fps' })
+    if ($extra) { throw "${Where} 的 animate.atMs 有未知字段：$($extra -join ', ')（可用：fromMs, toMs, stepMs, fps）。" }
+    if (-not $AtMs.ContainsKey('toMs')) { throw "${Where} 的 animate.atMs 对象缺少 toMs。" }
+    if (-not ($AtMs.ContainsKey('stepMs') -xor $AtMs.ContainsKey('fps'))) {
+        throw "${Where} 的 animate.atMs 对象需要 stepMs 或 fps 之一。"
+    }
+    $fromMs = if ($AtMs.ContainsKey('fromMs')) { [int]$AtMs.fromMs } else { 0 }
+    $toMs = [int]$AtMs.toMs
+    if ($fromMs -lt 0 -or $toMs -lt $fromMs) { throw "${Where} 的 animate.atMs 区间无效（fromMs=$fromMs, toMs=$toMs）。" }
+    $interval = if ($AtMs.ContainsKey('stepMs')) {
+        $stepMs = [int]$AtMs.stepMs
+        if ($stepMs -le 0) { throw "${Where} 的 animate.atMs.stepMs 必须大于 0。" }
+        [double]$stepMs
+    } else {
+        $fps = [double]$AtMs.fps
+        if ($fps -le 0 -or $fps -gt 100) { throw "${Where} 的 animate.atMs.fps 必须在 (0, 100] 之间。" }
+        1000.0 / $fps
+    }
+    $times = [Collections.Generic.List[int]]::new()
+    $index = 0
+    while ($true) {
+        $t = [int][math]::Round($fromMs + $index * $interval)
+        if ($t -ge $toMs) { break }
+        if ($times.Count -eq 0 -or $t -gt $times[-1]) { $times.Add($t) }
+        if ($times.Count -ge 300) { throw "${Where} 的 animate.atMs 展开超过 300 帧上限，请增大 stepMs 或降低 fps。" }
+        $index++
+    }
+    $times.Add($toMs)
+    return @($times)
+}
+
 function ConvertTo-HarnessSteps([string]$Steps, [string]$FactoryFile, [string]$Stack = 'wpf') {
     $list = Read-StepsInput $Steps
     # custom 步骤由业务 ViewFactory.RunStepAsync 承接（运行时反射查找，未实现不影响编译）。
@@ -109,7 +149,7 @@ function ConvertTo-HarnessSteps([string]$Steps, [string]$FactoryFile, [string]$S
             if ($p.ContainsKey('value')) {
                 if ($null -eq $p.value) { $out.clear = $true } else { $out.value = ConvertTo-StepValue $p.value "${where}的 value" }
             }
-            if ($p.ContainsKey('atMs')) { $out.atMs = @($p.atMs | ForEach-Object { [int]$_ }) }
+            if ($p.ContainsKey('atMs')) { $out.atMs = @(Expand-AnimateAtMs $p.atMs $where) }
             if ($action -eq 'custom') {
                 $out.action = 'custom'
                 $out.customAction = [string]$p.action

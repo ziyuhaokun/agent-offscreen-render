@@ -8,7 +8,7 @@
 *Give your agent eyes on WPF, Avalonia and WinForms.*
 
 [![CI](https://github.com/ayueryi/wpf-offscreen-render/actions/workflows/ci.yml/badge.svg)](https://github.com/ayueryi/wpf-offscreen-render/actions/workflows/ci.yml)
-![version](https://img.shields.io/badge/version-2.3.0-blue)
+![version](https://img.shields.io/badge/version-2.4.0-blue)
 ![WPF](https://img.shields.io/badge/WPF-.NET%20Framework%204.7.2%20%E2%80%93%20.NET%2010-512BD4)
 ![Avalonia](https://img.shields.io/badge/Avalonia-11.x%20%2F%2012.x%20%2F%20.NET%208%2B-8B44AC)
 ![WinForms](https://img.shields.io/badge/WinForms-.NET%20Framework%204.7.2%20%E2%80%93%20.NET%2010-0E7A9F)
@@ -202,6 +202,7 @@ Codex 不装插件时也可以执行 `codex mcp add agent-render -- pwsh -NoProf
 | --- | --- |
 | `render_view` | 渲染一个视图（或预设），返回 JSON 摘要和截图；传 `element` 时另附该元素的截图；传 `steps` 时依次执行交互步骤，返回每步摘要和步骤总览图 |
 | `render_matrix` | 一次渲染多个主题 × 尺寸 × DPI（默认 `light` + `dark`，`stack: winforms` 只渲染 `light`），返回汇总和总览图 |
+| `export_gif` | 把渲染动画帧、步骤截图或有序 PNG 合成循环 GIF（支持按控件自动裁剪、缩放、调色板策略与静止帧合并；需要 FFmpeg 5.1+） |
 | `compare_snapshots` | 对比两次渲染，返回变化区域和差异图（变化像素标红） |
 | `get_layout` | 按元素名、文本或问题类型查询某次渲染的布局树；`issueCount` 是筛选后的条数，真实总数看 `totalIssueCount`，节点超上限时 `nodesTruncated` 为 true（此时查不到元素不代表它不存在） |
 | `list_views` | 列出业务项目 `agent-render.json` 中登记的视图 |
@@ -417,7 +418,7 @@ agent-render/
 - 临时工程与渲染产物位于 `%TEMP%`，不写入业务仓库；缓存超过 7 天未使用会自动清理。
 - 预设中的 `build` 是参数数组，不经过 shell；只在调用方显式要求构建时执行。
 - Stop hook 会执行仓库配置的构建命令并运行业务程序集，只对用户用 `trust-project.ps1` 授权过的配置生效，配置修改后授权自动失效。
-- 渲染类 MCP 工具（`render_view`、`render_matrix`、`compare_snapshots`、`self_test`）不声明只读，代理客户端会按正常的工具审批流程处理。
+- 渲染类 MCP 工具（`render_view`、`render_matrix`、`compare_snapshots`、`export_gif`、`self_test`）不声明只读，代理客户端会按正常的工具审批流程处理。
 
 ## 参考
 
