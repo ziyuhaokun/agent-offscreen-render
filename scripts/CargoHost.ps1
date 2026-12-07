@@ -200,3 +200,107 @@ ${modLine}fn main() {
         TargetDir = $HostInfo.TargetDir
     }
 }
+
+function Get-CargoHostPlan {
+    param(
+        [Parameter(Mandatory)]$Profile,
+        [string]$CargoManifest,
+        [string]$Package,
+        [string]$ViewFactory,
+        [string]$AssetsFactory,
+        [string[]]$Features = @(),
+        [bool]$NoDefaultFeatures = $false,
+        [string]$FactoryFile
+    )
+    $cargoInfo = Get-CargoHostInfo $CargoManifest $Package $Features $NoDefaultFeatures
+    $assetDirs = @([IO.Path]::GetFullPath((Join-Path $PSScriptRoot "..\assets\$($Profile.HostDir)")))
+    $keyParts = @(
+        "toolchain=cargo",
+        "pkg=$($cargoInfo.PackageName)",
+        "vf=$ViewFactory",
+        "af=$AssetsFactory",
+        "feat=$($Features -join ',')",
+        "ndef=$NoDefaultFeatures",
+        "gpui=$($cargoInfo.GpuiVersion)",
+        "factory=$FactoryFile"
+    )
+    $inputs = @(if ($cargoInfo.ManifestPath) { $cargoInfo.ManifestPath } else { @() })
+    [pscustomobject]@{
+        BuildSystem = 'cargo'
+        Stack = $Profile.Stack
+        ProjectMarker = 'Cargo.toml'
+        AssetDirs = $assetDirs
+        CacheKeyParts = $keyParts
+        InputPaths = $inputs
+        HostInfo = $cargoInfo
+        InferSummary = [pscustomobject]@{
+            TargetFramework = 'rust'; Platform = 'x64'; AvaloniaVersion = $null
+            TargetDir = $cargoInfo.TargetDir; PackageName = $cargoInfo.PackageName
+        }
+    }
+}
+
+function Sync-CargoCachedHarness {
+    param(
+        [Parameter(Mandatory)]$Plan,
+        [Parameter(Mandatory)][string]$WorkDir,
+        [string]$ViewFactory,
+        [string]$AssetsFactory,
+        [string]$FactoryFile,
+        $Steps,
+        [bool]$ContinueOnError,
+        [string]$Animations = 'live'
+    )
+    $cargoInfo = $Plan.HostInfo
+    $cargoTomlPath = Join-Path $WorkDir 'Cargo.toml'
+    if (Test-Path -LiteralPath $cargoTomlPath) {
+        . (Join-Path $PSScriptRoot 'HarnessConfig.ps1')
+        Write-HarnessConfig -Path (Join-Path $WorkDir 'harness.json') -Stack $Plan.Stack -CargoManifest $cargoInfo.ManifestPath `
+            -Package $cargoInfo.PackageName -ViewFactory $ViewFactory -AssetsFactory $AssetsFactory -Features $cargoInfo.Features `
+            -TargetDir $cargoInfo.TargetDir -Steps $Steps -ContinueOnError $ContinueOnError -Animations $Animations
+        if ($cargoInfo.LockPath -and (Test-Path -LiteralPath $cargoInfo.LockPath)) {
+            Copy-Item -LiteralPath $cargoInfo.LockPath -Destination (Join-Path $WorkDir 'Cargo.lock') -Force
+        }
+        if ($FactoryFile) {
+            Copy-Item -LiteralPath $FactoryFile -Destination (Join-Path $WorkDir 'src\view_factory.rs') -Force
+        }
+        # Cargo 自带精确增量编译：每次让 cargo build 检查 .rs 变更，未改动时不到 1 秒；多组合矩阵仅首次构建。
+        return [pscustomobject]@{ NeedsGenerate = $false; NoBuild = $false; Stamps = @() }
+    }
+    [pscustomobject]@{ NeedsGenerate = $true; NoBuild = $false; Stamps = @() }
+}
+
+function Invoke-CargoBuild {
+    param(
+        [Parameter(Mandatory)][string]$HarnessDir,
+        [Parameter(Mandatory)][string]$OutDir,
+        [switch]$NoBuild
+    )
+    $cargoToml = Join-Path $HarnessDir 'Cargo.toml'
+    $cargo = Resolve-CargoCommand
+    $harnessCfg = if (Test-Path -LiteralPath (Join-Path $HarnessDir 'harness.json')) {
+        Get-Content -LiteralPath (Join-Path $HarnessDir 'harness.json') -Raw | ConvertFrom-Json
+    } else { $null }
+    $targetDir = if ($harnessCfg -and $harnessCfg.targetDir) { "$($harnessCfg.targetDir)" } else { Join-Path $HarnessDir 'target' }
+    if (-not $NoBuild) {
+        if (-not $cargo) {
+            return [pscustomobject]@{ Ok = $false; Stage = 'build'; ErrorMessage = '找不到 cargo：需要安装 Rust 工具链并确保 cargo 在 PATH 中。' }
+        }
+        $prevTarget = $env:CARGO_TARGET_DIR
+        $env:CARGO_TARGET_DIR = $targetDir
+        Push-Location -LiteralPath $HarnessDir
+        try { & $cargo build --manifest-path $cargoToml --message-format=short *> (Join-Path $OutDir 'build.log'); $buildCode = $LASTEXITCODE }
+        finally {
+            Pop-Location
+            if ($null -eq $prevTarget) { Remove-Item Env:CARGO_TARGET_DIR -ErrorAction SilentlyContinue } else { $env:CARGO_TARGET_DIR = $prevTarget }
+        }
+        if ($buildCode -ne 0) {
+            return [pscustomobject]@{ Ok = $false; Stage = 'build'; ErrorMessage = $null }
+        }
+    }
+    $entry = Join-Path $targetDir 'debug\render-harness.exe'
+    if (-not (Test-Path -LiteralPath $entry)) {
+        return [pscustomobject]@{ Ok = $false; Stage = 'locate'; ErrorMessage = "GPUI 渲染可执行文件不存在：$entry（使用了 -NoBuild 但尚未构建？）" }
+    }
+    [pscustomobject]@{ Ok = $true; Entry = $entry; UseAppHost = $true }
+}

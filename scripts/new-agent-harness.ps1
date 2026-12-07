@@ -59,49 +59,12 @@ $ResourceDictionary = @($ResourceDictionary | ForEach-Object {
         else { $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($_) }
     })
 
-# Cargo / GPUI 技术栈：生成独立 Cargo 工程，直接源码链接业务 crate，不生成 .csproj。
-if ($profile.BuildSystem -eq 'cargo') {
-    . (Join-Path $PSScriptRoot 'CargoHost.ps1')
-    $hostInfo = Get-CargoHostInfo $CargoManifest $Package $Features ([bool]$NoDefaultFeatures)
-    if ($InferOnly) {
-        return [pscustomobject]@{
-            TargetFramework = 'rust'; Platform = 'x64'; AvaloniaVersion = $null
-            TargetDir = $hostInfo.TargetDir; PackageName = $hostInfo.PackageName
-        }
-    }
-    if (-not $WorkDir) {
-        $WorkDir = Join-Path ([IO.Path]::GetTempPath()) ('agent-render-' + [guid]::NewGuid().ToString('N'))
-    }
-    $WorkDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($WorkDir)
-    if (Test-Path -LiteralPath $WorkDir) { throw "拒绝覆盖已有目录：$WorkDir" }
-    return New-CargoHarness -WorkDir $WorkDir -HostInfo $hostInfo -ViewFactory $ViewFactory -AssetsFactory $AssetsFactory `
-        -FactoryFile $FactoryFile -Steps $normalizedSteps -ContinueOnError $ContinueOnError -Animations $Animations
-}
-
-# WPF / WinForms 宿主需要 WindowsDesktop TFM 推断；Avalonia 宿主使用普通 .NET TFM，默认 net8.0。
-$avaloniaVersion = $null
-if ($Stack -eq 'avalonia') {
-    # TFM、位数与 Avalonia 包版本跟随业务程序集（规则在 Stack.ps1）。
-    . (Join-Path $PSScriptRoot 'Stack.ps1')
-    $inferred = Get-AvaloniaHostInfo $AssemblyPath $TargetFramework $Platform
-    $TargetFramework = $inferred.TargetFramework
-    $Platform = $inferred.Platform
-    $avaloniaVersion = $inferred.AvaloniaVersion
-}
-else {
-    . (Join-Path $PSScriptRoot 'HostFrameworks.ps1')
-    $inferred = Get-HostFrameworks $AssemblyPath $TargetFramework $Platform
-    $TargetFramework = $inferred.TargetFramework
-    $Platform = $inferred.Platform
-}
-$isFramework = $Stack -in 'wpf', 'winforms' -and $TargetFramework -like 'net4*'
-# 生成器仍需要每个程序集的解析路径（csproj 引用与 harness.json 的 assemblies 列表）。
-$targets = foreach ($assembly in $AssemblyPath) {
-    $resolved = (Resolve-Path -LiteralPath $assembly).ProviderPath
-    if ([IO.Path]::GetExtension($resolved) -notin '.dll', '.exe') { throw "需要 DLL / EXE 引用：$resolved" }
-    [pscustomobject]@{ Path = $resolved; Name = [Security.SecurityElement]::Escape([IO.Path]::GetFileNameWithoutExtension($resolved)) }
-}
-if ($InferOnly) { return [pscustomobject]@{ TargetFramework = $TargetFramework; Platform = $Platform; AvaloniaVersion = $avaloniaVersion } }
+# 通过统一宿主工具链 seam（HostToolchain.ps1）执行推断与工程生成（dotnet / cargo 对等）。
+. (Join-Path $PSScriptRoot 'HostToolchain.ps1')
+$plan = Get-HostToolchainPlan -Profile $profile -AssemblyPath $AssemblyPath -TargetFramework $TargetFramework `
+    -Platform $Platform -FactoryFile $FactoryFile -CargoManifest $CargoManifest -Package $Package `
+    -ViewFactory $ViewFactory -AssetsFactory $AssetsFactory -Features $Features -NoDefaultFeatures ([bool]$NoDefaultFeatures)
+if ($InferOnly) { return $plan.InferSummary }
 
 if (-not $WorkDir) {
     $WorkDir = Join-Path ([IO.Path]::GetTempPath()) ('agent-render-' + [guid]::NewGuid().ToString('N'))
@@ -110,81 +73,7 @@ if (-not $WorkDir) {
 $WorkDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($WorkDir)
 if (Test-Path -LiteralPath $WorkDir) { throw "拒绝覆盖已有目录：$WorkDir" }
 
-$references = foreach ($target in $targets) {
-    $resolved = $target.Path
-    $name = [Security.SecurityElement]::Escape([IO.Path]::GetFileNameWithoutExtension($resolved))
-    $hint = [Security.SecurityElement]::Escape($resolved)
-    "    <Reference Include=`"$name`"><HintPath>$hint</HintPath><Private>true</Private></Reference>"
-}
-$isAvalonia = $Stack -eq 'avalonia'
-$packageReferences = if ($isAvalonia) {
-    (@('Avalonia', 'Avalonia.Markup.Xaml.Loader', 'Avalonia.Themes.Fluent', 'Avalonia.Headless', 'Avalonia.Skia', 'Avalonia.Fonts.Inter') |
-        ForEach-Object { "    <PackageReference Include=`"$_`" Version=`"$avaloniaVersion`" />" }) -join [Environment]::NewLine
-} else { '' }
-$project = @"
-<Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup>
-    <OutputType>Exe</OutputType>
-    <TargetFramework>$TargetFramework</TargetFramework>
-    $(if ($Stack -eq 'winforms') { '<UseWindowsForms>true</UseWindowsForms>' } elseif (-not $isAvalonia) { '<UseWPF>true</UseWPF>' })
-    <ImplicitUsings>enable</ImplicitUsings>
-    <Nullable>enable</Nullable>
-    <LangVersion>latest</LangVersion>
-    <PlatformTarget>$Platform</PlatformTarget>
-    <!-- .NET Framework 直接运行 RenderHarness.exe；.NET 在固定位数时用 apphost 选对应架构的运行时，否则 dotnet RenderHarness.dll -->
-    <UseAppHost>$(if ($isFramework -or $Platform -ne 'AnyCPU') { 'true' } else { 'false' })</UseAppHost>
-    <RollForward>Major</RollForward>
-    <EnableDefaultPageItems>false</EnableDefaultPageItems>
-    <DefaultItemExcludes>`$(DefaultItemExcludes);out/**;render-*/**;matrix-*/**</DefaultItemExcludes>
-  </PropertyGroup>
-  <ItemGroup>
-$($references -join [Environment]::NewLine)$(if ($isFramework) { [Environment]::NewLine + '    <Reference Include="System.Runtime.Serialization" />' })
-$packageReferences
-  </ItemGroup>
-</Project>
-"@
-$utf8 = [Text.UTF8Encoding]::new($false)
-$null = New-Item -ItemType Directory -Path $WorkDir
-[IO.File]::WriteAllText((Join-Path $WorkDir 'RenderHarness.csproj'), $project, $utf8)
-# 截断向上查找，避免 WorkDir 位于业务仓库内时继承其构建配置与集中包管理。
-$isolation = '<Project><!-- 隔离上层目录的 MSBuild 配置 --></Project>'
-foreach ($file in 'Directory.Build.props', 'Directory.Build.targets') {
-    [IO.File]::WriteAllText((Join-Path $WorkDir $file), $isolation, $utf8)
-}
-[IO.File]::WriteAllText((Join-Path $WorkDir 'Directory.Packages.props'),
-    '<Project><PropertyGroup><ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally></PropertyGroup></Project>', $utf8)
-# 空的 global.json 截断 SDK 版本查找：上层仓库锁定的 SDK（可能未安装或过旧）不影响宿主构建，使用本机最新 SDK。
-[IO.File]::WriteAllText((Join-Path $WorkDir 'global.json'), '{}', $utf8)
-# .NET Framework 宿主必须能加载业务程序集，而 .NET Framework 会拒组「来自网络位置」的程序集（如业务仓库在网络盘上），
-# 报 0x80131515「Operation is not supported」。本工具的职责就是加载用户自己的程序集，因此显式打开 loadFromRemoteSources。
-# 生成的 RenderHarness.exe.config 会带上这段；.NET 宿主忽略该元素。
-if ($isFramework) {
-    [IO.File]::WriteAllText((Join-Path $WorkDir 'App.config'), @"
-<?xml version="1.0" encoding="utf-8"?>
-<configuration>
-  <startup>
-    <supportedRuntime version="v4.0" />
-  </startup>
-  <runtime>
-    <!-- 业务程序集可能位于网络盘或被标记为「来自网络」的目录，不打开时 .NET Framework 直接拒组加载。 -->
-    <loadFromRemoteSources enabled="true" />
-  </runtime>
-</configuration>
-"@, $utf8)
-}
-$configPath = Join-Path $WorkDir 'harness.json'
-. (Join-Path $PSScriptRoot 'HarnessConfig.ps1')
-Write-HarnessConfig -Path $configPath -Stack $Stack -ViewType $ViewType -Xaml $Xaml -DataContextType $DataContextType `
-    -DataContextFactory $DataContextFactory -ResourceDictionary $ResourceDictionary -AssemblyPath @($targets | ForEach-Object { $_.Path }) `
-    -Steps $normalizedSteps -ContinueOnError $ContinueOnError -Animations $Animations
-# 按字面路径复制：安装目录含 [ ] 时 -Path 会被当作通配符。
-# 技术栈宿主与共享 JSON 写入器分目录，避免把 WPF 引用带进 Avalonia / WinForms 工程。
-$hostDir = '..\assets\' + $profile.HostDir
-foreach ($dir in @($hostDir, '..\assets\shared')) {
-    Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot $dir) -Filter '*.cs' | Copy-Item -Destination $WorkDir
-}
-if ($FactoryFile) { Copy-Item -LiteralPath $FactoryFile -Destination (Join-Path $WorkDir 'ViewFactory.cs') -Force }
-[pscustomobject]@{
-    WorkDir = $WorkDir; ProjectPath = Join-Path $WorkDir 'RenderHarness.csproj'; ConfigPath = $configPath
-    TargetFramework = $TargetFramework; Platform = $Platform
-}
+New-HostToolchainHarness -WorkDir $WorkDir -Plan $plan -Profile $profile -AssemblyPath $AssemblyPath `
+    -ViewType $ViewType -Xaml $Xaml -DataContextType $DataContextType -DataContextFactory $DataContextFactory `
+    -ResourceDictionary $ResourceDictionary -FactoryFile $FactoryFile -ViewFactory $ViewFactory `
+    -AssetsFactory $AssetsFactory -Steps $normalizedSteps -ContinueOnError $ContinueOnError -Animations $Animations

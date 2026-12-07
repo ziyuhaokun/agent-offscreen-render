@@ -244,29 +244,16 @@ if ($NoCache) {
     return $run.OutDir
 }
 
-# 缓存键、构建戳与过期清理在 Cache.ps1 中统一维护。
+# 缓存键、构建戳与过期清理在 Cache.ps1 中统一维护；工具链生命周期经 HostToolchain.ps1 统一调度。
 . (Join-Path $PSScriptRoot 'Cache.ps1')
+. (Join-Path $PSScriptRoot 'HostToolchain.ps1')
 # 编排脚本与 VERSION 也进键：改了 Stack / HostFrameworks / Steps 等逻辑后，缓存的宿主随之失效。
 $toolScripts = @(Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.ps1' -File | ForEach-Object FullName) +
     @([IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\VERSION')))
-$isCargoStack = $profile.BuildSystem -eq 'cargo'
-if ($isCargoStack) {
-    . (Join-Path $PSScriptRoot 'CargoHost.ps1')
-    $cargoInfo = Get-CargoHostInfo $CargoManifest $Package $Features ([bool]$NoDefaultFeatures)
-    $assetDirs = @([IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\assets\gpui')))
-    $cargoKeyParts = "pkg=$($cargoInfo.PackageName)|vf=$ViewFactory|af=$AssetsFactory|feat=$($Features -join ',')|ndef=$([bool]$NoDefaultFeatures)"
-    $cargoInputs = @(if ($cargoInfo.ManifestPath) { $cargoInfo.ManifestPath } else { @() })
-    $key = Get-WpfRenderCacheKey $generator $assetDirs 'rust' $cargoKeyParts "$($cargoInfo.GpuiVersion)" "$FactoryFile" $cargoInputs $toolScripts
-}
-else {
-    $assetDirs = @((Join-Path $PSScriptRoot "..\assets\$Stack"), (Join-Path $PSScriptRoot '..\assets\shared')) |
-        ForEach-Object { [IO.Path]::GetFullPath($_) } # 相对路径按调用方当前位置解析，哈希不到任何模板文件（缓存就不会因模板改动失效）
-    # 缓存键用推断出的宿主设置（TFM / 位数 / Avalonia 包版本），不用原始参数：
-    # 省略参数与显式传同一值、大小写不同、以及改了推断规则的脚本发布后，都不应该复用旧宿主。
-    $hostInfo = if ($Stack -eq 'avalonia') { Get-AvaloniaHostInfo $assemblies $TargetFramework $Platform }
-        else { Get-HostFrameworks $assemblies $TargetFramework $Platform }
-    $key = Get-WpfRenderCacheKey $generator $assetDirs $hostInfo.TargetFramework $hostInfo.Platform "$($hostInfo.AvaloniaVersion)" "$FactoryFile" $assemblies $toolScripts
-}
+$plan = Get-HostToolchainPlan -Profile $profile -AssemblyPath $assemblies -TargetFramework $TargetFramework `
+    -Platform $Platform -FactoryFile $FactoryFile -CargoManifest $CargoManifest -Package $Package `
+    -ViewFactory $ViewFactory -AssetsFactory $AssetsFactory -Features $Features -NoDefaultFeatures ([bool]$NoDefaultFeatures)
+$key = Get-AgentRenderCacheKey $generator $plan.AssetDirs $plan.CacheKeyParts $plan.InputPaths $toolScripts
 $workDir = Join-Path $CacheRoot $key
 $null = New-Item -ItemType Directory -Path $CacheRoot -Force
 
@@ -281,61 +268,16 @@ try {
     $stampPath = Join-Path $workDir 'cache.json'
     # 立即标记为“正在使用”，避免其他进程按过期时间清理这个目录。
     if (Test-Path -LiteralPath $stampPath) { (Get-Item -LiteralPath $stampPath).LastWriteTime = Get-Date }
-    $stamps = @()
-    $noBuild = $false
-    if ($isCargoStack) {
-        $cargoTomlPath = Join-Path $workDir 'Cargo.toml'
-        if (Test-Path -LiteralPath $cargoTomlPath) {
-            . (Join-Path $PSScriptRoot 'HarnessConfig.ps1')
-            Write-HarnessConfig -Path (Join-Path $workDir 'harness.json') -Stack 'gpui' -CargoManifest $cargoInfo.ManifestPath `
-                -Package $cargoInfo.PackageName -ViewFactory $ViewFactory -AssetsFactory $AssetsFactory -Features $cargoInfo.Features `
-                -TargetDir $cargoInfo.TargetDir -Steps $normalizedSteps -ContinueOnError $ContinueOnError -Animations $Animations
-            if ($cargoInfo.LockPath -and (Test-Path -LiteralPath $cargoInfo.LockPath)) {
-                Copy-Item -LiteralPath $cargoInfo.LockPath -Destination (Join-Path $workDir 'Cargo.lock') -Force
-            }
-            if ($FactoryFile) {
-                Copy-Item -LiteralPath $FactoryFile -Destination (Join-Path $workDir 'src\view_factory.rs') -Force
-            }
-        }
-        else {
-            if (Test-Path -LiteralPath $workDir) { Remove-Item -LiteralPath $workDir -Recurse -Force }
-            $null = & $generator @generate -WorkDir $workDir
-        }
-        # Cargo 自带精确增量编译：每次让 cargo build 检查 .rs 变更，未改动时不到 1 秒；多组合矩阵仅首次构建。
-        $noBuild = $false
-    }
-    else {
-        # 构建会连同依赖一起复制，所以记录业务程序集所在目录中全部 dll / exe 的大小与修改时间；
-        # ViewFactory.cs 编进宿主：内容变化时需要重新构建。
-        $factorySource = if ($FactoryFile) { $FactoryFile } else { Join-Path $PSScriptRoot "..\assets\$Stack\ViewFactory.cs" }
-        $stamps = Get-WpfRenderBuildStamps $assemblies $factorySource
-        $projectPath = Join-Path $workDir 'RenderHarness.csproj'
-        if (Test-Path -LiteralPath $projectPath) {
-            $cache = if (Test-Path -LiteralPath $stampPath) { try { Get-Content -LiteralPath $stampPath -Raw | ConvertFrom-Json } catch { $null } }
-            $noBuild = $cache -and $cache.built -and ((@($cache.stamps) -join "`n") -eq ($stamps -join "`n"))
-            if (-not $noBuild) {
-                # 程序集路径不变但 TFM / 位数变了（如 4.6.1 升级到 4.8、切换“首选 32 位”）：缓存工程中的设置已过时，需要重新生成。
-                $current = ([xml](Get-Content -LiteralPath $projectPath -Raw)).Project.PropertyGroup
-                # Avalonia：业务程序集升级了引用的 Avalonia 版本时，缓存工程中的包版本也已过时。
-                $avaloniaStale = $Stack -eq 'avalonia' -and $hostInfo.AvaloniaVersion -and
-                    -not (Select-String -LiteralPath $projectPath -SimpleMatch "Include=`"Avalonia`" Version=`"$($hostInfo.AvaloniaVersion)`"" -Quiet)
-                if ("$($current.TargetFramework)".Trim() -ne $hostInfo.TargetFramework -or "$($current.PlatformTarget)".Trim() -ne $hostInfo.Platform -or $avaloniaStale) {
-                    Remove-Item -LiteralPath $workDir -Recurse -Force
-                }
-            }
-        }
-        if (Test-Path -LiteralPath $projectPath) {
-            # 视图配置只影响 harness.json，不需要重新构建。
-            . (Join-Path $PSScriptRoot 'HarnessConfig.ps1')
-            Write-HarnessConfig -Path (Join-Path $workDir 'harness.json') -Stack $Stack -ViewType $ViewType -Xaml $Xaml `
-                -DataContextType $DataContextType -DataContextFactory $DataContextFactory -ResourceDictionary $ResourceDictionary `
-                -AssemblyPath $assemblies -Steps $normalizedSteps -ContinueOnError $ContinueOnError -Animations $Animations
-            Copy-Item -LiteralPath $factorySource -Destination (Join-Path $workDir 'ViewFactory.cs') -Force
-        }
-        else {
-            if (Test-Path -LiteralPath $workDir) { Remove-Item -LiteralPath $workDir -Recurse -Force } # 上次生成中断留下的残缺目录
-            $null = & $generator @generate -WorkDir $workDir
-        }
+    $sync = Sync-CachedHostHarness -Plan $plan -WorkDir $workDir -StampPath $stampPath `
+        -AssemblyPath $assemblies -ViewType $ViewType -Xaml $Xaml -DataContextType $DataContextType `
+        -DataContextFactory $DataContextFactory -ResourceDictionary $ResourceDictionary -FactoryFile $FactoryFile `
+        -ViewFactory $ViewFactory -AssetsFactory $AssetsFactory -Steps $normalizedSteps `
+        -ContinueOnError $ContinueOnError -Animations $Animations
+    $stamps = $sync.Stamps
+    $noBuild = $sync.NoBuild
+    if ($sync.NeedsGenerate) {
+        if (Test-Path -LiteralPath $workDir) { Remove-Item -LiteralPath $workDir -Recurse -Force }
+        $null = & $generator @generate -WorkDir $workDir
     }
 
     $run = Invoke-Combos $workDir $noBuild
@@ -350,8 +292,8 @@ finally {
     $mutex.Dispose()
 }
 
-# 清理过期缓存与渲染结果（策略在 Cache.ps1）。
-Remove-ExpiredWpfRenderCache $CacheRoot $workDir $RetentionDays
+# 清理过期缓存与渲染结果（策略在 Cache.ps1，工程标记从工具链 seam 读取）。
+Remove-ExpiredWpfRenderCache $CacheRoot $workDir $RetentionDays (Get-HostToolchainProjectMarkers)
 # 一次性宿主、构建日志这类临时目录不在缓存根里，按同一保留天数清掉。
 Remove-ExpiredRenderScratch $RetentionDays
 

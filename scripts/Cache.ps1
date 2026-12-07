@@ -8,22 +8,29 @@
 # AssetsDirs 是模板目录列表（技术栈自己的目录加共享目录），不再是单一的 assets 根；调用方必须传绝对路径。
 # ToolScripts 是编排层自身的脚本与 VERSION：只改推断规则（TFM、位数、Avalonia 基线）而不改模板时，
 # 旧宿主也必须失效，否则修复要等到业务 dll 变化才生效。
-function Get-WpfRenderCacheKey([string]$GeneratorPath, [string[]]$AssetsDirs,
-    [string]$TargetFramework, [string]$Platform, [string]$AvaloniaVersion, [string]$FactoryFile, [string[]]$AssemblyPaths,
-    [string[]]$ToolScripts = @()) {
+# 通用缓存键：生成器与宿主模板的内容哈希，加工具链归一化键片段、输入路径与编排脚本。
+function Get-AgentRenderCacheKey([string]$GeneratorPath, [string[]]$AssetsDirs,
+    [string[]]$KeyParts = @(), [string[]]$InputPaths = @(), [string[]]$ToolScripts = @()) {
     $toolFiles = @($GeneratorPath) + @($AssetsDirs | ForEach-Object {
             Get-ChildItem -LiteralPath $_ -File -Recurse | Where-Object { $_.Extension -in '.cs', '.rs', '.toml' -and $_.FullName -notmatch '\\target\\' }
         } | Sort-Object FullName | ForEach-Object FullName) +
         @($ToolScripts | Sort-Object)
     $keySource = [Text.StringBuilder]::new()
     foreach ($file in $toolFiles) { $null = $keySource.AppendLine((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash) }
-    # TFM / 位数按不区分大小写归一：caller 不传、传 anycpu / AnyCPU、传 net8.0-Windows 不应各建一份宿主。
-    $normalized = @("tfm=$TargetFramework", "platform=$Platform", "avalonia=$AvaloniaVersion", "factory=$FactoryFile") |
-        ForEach-Object { $_.Trim().ToLowerInvariant() }
+    $normalized = @($KeyParts | ForEach-Object { $_.Trim().ToLowerInvariant() })
     $null = $keySource.AppendLine(($normalized -join ';'))
-    foreach ($assembly in $AssemblyPaths | Sort-Object) { $null = $keySource.AppendLine($assembly.ToLowerInvariant()) }
+    foreach ($inputPath in $InputPaths | Sort-Object) { $null = $keySource.AppendLine($inputPath.ToLowerInvariant()) }
     $keyStream = [IO.MemoryStream]::new([Text.Encoding]::UTF8.GetBytes($keySource.ToString()))
     (Get-FileHash -InputStream $keyStream -Algorithm SHA256).Hash.Substring(0, 16).ToLowerInvariant()
+}
+
+# 兼容既有 .NET 调用方与测试：按 TFM / 位数 / Avalonia 版本 / 工厂拼出键片段并委托 Get-AgentRenderCacheKey。
+function Get-WpfRenderCacheKey([string]$GeneratorPath, [string[]]$AssetsDirs,
+    [string]$TargetFramework, [string]$Platform, [string]$AvaloniaVersion, [string]$FactoryFile, [string[]]$AssemblyPaths,
+    [string[]]$ToolScripts = @()) {
+    Get-AgentRenderCacheKey $GeneratorPath $AssetsDirs `
+        @("tfm=$TargetFramework", "platform=$Platform", "avalonia=$AvaloniaVersion", "factory=$FactoryFile") `
+        $AssemblyPaths $ToolScripts
 }
 
 # 构建会连同依赖一起复制，所以记录业务程序集所在目录中全部 dll / exe 的大小与修改时间；
@@ -37,14 +44,15 @@ function Get-WpfRenderBuildStamps([string[]]$AssemblyPaths, [string]$FactorySour
 
 # 清理过期缓存与渲染结果。只删除能立即拿到互斥量的目录：拿不到说明另一个进程正在使用它。
 # 只处理本工具创建的缓存目录（16 位十六进制名称且含 cache.json 或 RenderHarness.csproj）：-CacheRoot 可能指向共享目录。
-function Remove-ExpiredWpfRenderCache([string]$CacheRoot, [string]$CurrentWorkDir, [int]$RetentionDays) {
+function Remove-ExpiredWpfRenderCache([string]$CacheRoot, [string]$CurrentWorkDir, [int]$RetentionDays,
+    [string[]]$ProjectMarkers = @('RenderHarness.csproj', 'Cargo.toml')) {
     $cutoff = (Get-Date).AddDays(-$RetentionDays)
     foreach ($dir in Get-ChildItem -LiteralPath $CacheRoot -Directory) {
         if ($dir.FullName -eq $CurrentWorkDir -or $dir.Name -notmatch '^[0-9a-f]{16}$') { continue }
         $stamp = Join-Path $dir.FullName 'cache.json'
         $hasStamp = Test-Path -LiteralPath $stamp
-        if (-not $hasStamp -and -not (Test-Path -LiteralPath (Join-Path $dir.FullName 'RenderHarness.csproj')) -and
-            -not (Test-Path -LiteralPath (Join-Path $dir.FullName 'Cargo.toml'))) { continue }
+        $hasProject = [bool]($ProjectMarkers | Where-Object { Test-Path -LiteralPath (Join-Path $dir.FullName $_) } | Select-Object -First 1)
+        if (-not $hasStamp -and -not $hasProject) { continue }
         $lastUsed = if ($hasStamp) { (Get-Item -LiteralPath $stamp).LastWriteTime } else { $dir.LastWriteTime }
         if ($lastUsed -ge $cutoff) { continue }
         $lock = [Threading.Mutex]::new($false, "Local\agent-render-$($dir.Name)")

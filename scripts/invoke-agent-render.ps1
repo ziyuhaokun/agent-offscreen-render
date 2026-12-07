@@ -20,16 +20,16 @@ param(
 $ErrorActionPreference = 'Stop'
 if (-not $IsWindows) { throw 'agent-render 当前需要 Windows。' }
 $HarnessDir = (Resolve-Path -LiteralPath $HarnessDir).ProviderPath
-$cargoToml = Join-Path $HarnessDir 'Cargo.toml'
-$projectPath = Join-Path $HarnessDir 'RenderHarness.csproj'
-$isCargo = Test-Path -LiteralPath $cargoToml
-if (-not $isCargo -and -not (Test-Path -LiteralPath $projectPath)) { throw "工程不存在：$projectPath 或 $cargoToml" }
+. (Join-Path $PSScriptRoot 'HostToolchain.ps1')
+$markers = Get-HostToolchainProjectMarkers
+if (-not ($markers | Where-Object { Test-Path -LiteralPath (Join-Path $HarnessDir $_) } | Select-Object -First 1)) {
+    throw "工程不存在：$HarnessDir 中缺少 $($markers -join ' 或 ')"
+}
 if ([math]::Ceiling($Width * $Dpi / 96.0) * [math]::Ceiling($Height * $Dpi / 96.0) -gt 60000000) {
     throw '输出超过 6000 万像素，请减小尺寸或 DPI。'
 }
 $outDir = Join-Path $HarnessDir ('render-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N'))
 $null = New-Item -ItemType Directory -Path $outDir
-$binDir = Join-Path $HarnessDir 'out'
 
 # 汇总本次结果到 summary.json 并打印，代理一次调用即可拿到结论。
 function Complete-Render([int]$ExitCode, [string]$Stage) {
@@ -120,62 +120,13 @@ function Complete-Render([int]$ExitCode, [string]$Stage) {
     Write-Output $outDir
 }
 
-if ($isCargo) {
-    . (Join-Path $PSScriptRoot 'CargoHost.ps1')
-    $cargo = Resolve-CargoCommand
-    $harnessCfg = if (Test-Path -LiteralPath (Join-Path $HarnessDir 'harness.json')) {
-        Get-Content -LiteralPath (Join-Path $HarnessDir 'harness.json') -Raw | ConvertFrom-Json
-    } else { $null }
-    $targetDir = if ($harnessCfg -and $harnessCfg.targetDir) { "$($harnessCfg.targetDir)" } else { Join-Path $HarnessDir 'target' }
-    if (-not $NoBuild) {
-        if (-not $cargo) {
-            [IO.File]::WriteAllText((Join-Path $outDir 'error.txt'), '找不到 cargo：需要安装 Rust 工具链并确保 cargo 在 PATH 中。')
-            Complete-Render 1 'build'; return
-        }
-        $prevTarget = $env:CARGO_TARGET_DIR
-        $env:CARGO_TARGET_DIR = $targetDir
-        Push-Location -LiteralPath $HarnessDir
-        try { & $cargo build --manifest-path $cargoToml --message-format=short *> (Join-Path $outDir 'build.log'); $buildCode = $LASTEXITCODE }
-        finally {
-            Pop-Location
-            if ($null -eq $prevTarget) { Remove-Item Env:CARGO_TARGET_DIR -ErrorAction SilentlyContinue } else { $env:CARGO_TARGET_DIR = $prevTarget }
-        }
-        if ($buildCode -ne 0) { Complete-Render 1 'build'; return }
-    }
-    $entry = Join-Path $targetDir 'debug\render-harness.exe'
-    if (-not (Test-Path -LiteralPath $entry)) {
-        [IO.File]::WriteAllText((Join-Path $outDir 'error.txt'), "GPUI 渲染可执行文件不存在：$entry（使用了 -NoBuild 但尚未构建？）")
-        Complete-Render 1 'locate'; return
-    }
-    $useAppHost = $true
+$build = Invoke-HostToolchainBuild -HarnessDir $HarnessDir -OutDir $outDir -NoBuild:$NoBuild
+if (-not $build.Ok) {
+    if ($build.ErrorMessage) { [IO.File]::WriteAllText((Join-Path $outDir 'error.txt'), $build.ErrorMessage) }
+    Complete-Render 1 $build.Stage; return
 }
-else {
-    if (-not $NoBuild) {
-        # dotnet 按当前目录查找 global.json：在宿主目录内构建，才会用到宿主自带的空 global.json，而不是业务仓库锁定的 SDK。
-        if (-not (Get-Command dotnet -ErrorAction SilentlyContinue)) {
-            [IO.File]::WriteAllText((Join-Path $outDir 'error.txt'), '找不到 dotnet：需要安装 .NET 8 或更高版本的 SDK，并确保 dotnet 在 PATH 中。')
-            Complete-Render 1 'build'; return
-        }
-        Push-Location -LiteralPath $HarnessDir
-        try { & dotnet build $projectPath -c Debug --nologo -o $binDir *> (Join-Path $outDir 'build.log'); $buildCode = $LASTEXITCODE }
-        finally { Pop-Location }
-        if ($buildCode -ne 0) { Complete-Render 1 'build'; return }
-    }
-    # .NET Framework 与启用 apphost 的工程直接运行 exe（位数由 PlatformTarget 决定）；其余经 dotnet 宿主运行 dll。
-    $properties = ([xml](Get-Content -LiteralPath $projectPath -Raw)).Project.PropertyGroup
-    $useAppHost = "$($properties.TargetFramework)" -like 'net4*' -or "$($properties.UseAppHost)".Trim() -eq 'true'
-    $entry = Join-Path $binDir ($(if ($useAppHost) { 'RenderHarness.exe' } else { 'RenderHarness.dll' }))
-    if (-not (Test-Path -LiteralPath $entry)) {
-        # 兼容旧版生成器的工程：未使用 -o 时产物位于 bin\Debug\<TFM>。
-        $legacy = Get-ChildItem -LiteralPath (Join-Path $HarnessDir 'bin\Debug') -Filter ([IO.Path]::GetFileName($entry)) -Recurse -ErrorAction SilentlyContinue |
-            Sort-Object LastWriteTime -Descending | Select-Object -First 1
-        if (-not $legacy) {
-            [IO.File]::WriteAllText((Join-Path $outDir 'error.txt'), "渲染程序集不存在：$entry（使用了 -NoBuild 但尚未构建？）")
-            Complete-Render 1 'locate'; return
-        }
-        $entry = $legacy.FullName
-    }
-}
+$entry = $build.Entry
+$useAppHost = $build.UseAppHost
 $startInfo = [Diagnostics.ProcessStartInfo]::new()
 $dotnet = Get-Command dotnet -ErrorAction SilentlyContinue
 $arguments = @('--out', $outDir, '--width', "$Width", '--height', "$Height", '--dpi', "$Dpi", '--theme', $Theme,
