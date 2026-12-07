@@ -2,6 +2,15 @@
 
 版本号记录在 `VERSION`，并与 `.claude-plugin/plugin.json`、`.codex-plugin/plugin.json`、`plugin.json`、`mcp/AgentRender/AgentRender.csproj` 保持一致（`tests/validate-plugins.ps1` 检查）。渲染结果的 `manifest.json` / `summary.json` 记录生成它的 `toolVersion`。
 
+## 2.6.0 – 2026-12-07
+
+### 架构深化第五批（工具链、能力表、预设、GPUI 运行时与 GIF 规划）
+- **统一宿主工具链 seam**（`scripts/HostToolchain.ps1` + `scripts/DotnetHost.ps1` + `scripts/CargoHost.ps1`）：将 `.NET` 与 `Cargo` 两个宿主构建系统的推断、缓存键片段、工程生成、缓存刷新与构建定位收拢到对等 adapter；`Cache.ps1` 新增通用 `Get-AgentRenderCacheKey` 并移除硬编码工程标记，`render.ps1` / `new-agent-harness.ps1` / `invoke-agent-render.ps1` 不再各自维护 `dotnet`/`cargo` 平行分支。
+- **能力表与前置门禁单一来源**（`scripts/Stack.ps1`）：补齐步骤动作清单、`waitFor` 支持、动画模式、`custom` 处理器符号模式与默认矩阵主题，新增共享校验 `Assert-AgentRenderStackInputs`；`Steps.ps1`、`CargoHost.ps1`、`new-agent-harness.ps1`、`render.ps1` 与 MCP `RenderTools.cs` 不再各自硬编码栈名分支（修复自动识别 WinForms 矩阵默认误传 `dark` 以及 `new-agent-harness.ps1` 遗漏 `pack://` 拦截的问题），并同步更新 `stack-profile` 用例覆盖 4 栈。
+- **深化预设模块**（`scripts/Preset.ps1`）：新增 `Find-WpfRenderConfig`、`Resolve-PresetRelativePath` 与 `Resolve-WpfRenderPresetParameters`，统一 `render.ps1`、`list-views.ps1` 与 `hooks/verify-on-stop.ps1` 的配置向上查找、路径/URI 归一与显式参数互斥覆盖逻辑，消除 `$script:ExplicitParameterOverrides` 跨模块泄漏。
+- **拆分 GPUI 运行时与收拢入口**（`assets/gpui/agent-render-gpui/`）：将 1,008 行单体 `lib.rs` 拆分为纯逻辑 `contract.rs`、Win32 抓帧 adapter `capture.rs` 与编排 `lib.rs`；以单一链式入口 `Host::new(...).with_assets(...).with_steps(...).run()` 取代 4 个排列组合函数，去重步骤截屏逻辑，并补齐 6 项 `cargo test` 纯单测。
+- **分离 GIF 纯规划与 FFmpeg 执行**（`scripts/GifPlan.ps1` + `scripts/export-gif.ps1`）：将帧选择、PNG IHDR 校验、DPI 元素裁剪、滤镜构造与厘秒级 `ffconcat` 时间轴量化抽离为不依赖 FFmpeg 的进程内模块。
+
 ## 2.5.0 – 2026-12-07
 
 ### Rust GPUI 离屏渲染与原生动作/GIF 录制
