@@ -4,18 +4,19 @@
 
 # Agent Render
 
-**给 AI 一双看 WPF / Avalonia / WinForms 的眼睛**<br>
-*Give your agent eyes on WPF, Avalonia and WinForms.*
+**给 AI 一双看 WPF / Avalonia / WinForms / Rust GPUI 的眼睛**<br>
+*Give your agent eyes on WPF, Avalonia, WinForms and Rust GPUI.*
 
 [![CI](https://github.com/ayueryi/wpf-offscreen-render/actions/workflows/ci.yml/badge.svg)](https://github.com/ayueryi/wpf-offscreen-render/actions/workflows/ci.yml)
 ![version](https://img.shields.io/badge/version-2.4.0-blue)
 ![WPF](https://img.shields.io/badge/WPF-.NET%20Framework%204.7.2%20%E2%80%93%20.NET%2010-512BD4)
 ![Avalonia](https://img.shields.io/badge/Avalonia-11.x%20%2F%2012.x%20%2F%20.NET%208%2B-8B44AC)
 ![WinForms](https://img.shields.io/badge/WinForms-.NET%20Framework%204.7.2%20%E2%80%93%20.NET%2010-0E7A9F)
+![GPUI](https://img.shields.io/badge/GPUI-Rust%20%2F%200.2.x-DEA584)
 
-让 AI 编码代理（Antigravity、Codex、Claude Code 等）**改完就能看见**自己写出来的界面：在独立的临时进程里把真实的 WPF `UserControl` / `Page` / `Window`、Avalonia `Control` / 松散 AXAML，或 WinForms `UserControl` / `Form` 渲染成 PNG，并给出解析好的绑定错误和布局问题。
+让 AI 编码代理（Antigravity、Codex、Claude Code 等）**改完就能看见**自己写出来的界面：在独立的临时进程里把真实的 WPF `UserControl` / `Page` / `Window`、Avalonia `Control` / 松散 AXAML、WinForms `UserControl` / `Form`，或 Rust `GPUI` 视图离屏渲染成 PNG，给出解析好的绑定错误与布局问题，并支持离屏驱动交互动作、动画按时刻抽帧与一键导出循环 GIF。
 
-*Render real WPF / Avalonia / WinForms views offscreen to PNG, with parsed binding errors and layout checks — packaged as an Antigravity / Claude Code / Codex plugin with an MCP server.*
+*Render real WPF / Avalonia / WinForms / Rust GPUI views offscreen to PNG — with parsed binding errors, layout checks, deterministic interaction steps, and animated GIF export — packaged as an Antigravity / Claude Code / Codex plugin with an MCP server.*
 
 | light | dark |
 | --- | --- |
@@ -25,21 +26,31 @@
 
 ## 特点
 
-- **真实界面**：用业务程序集里的真实控件、样式和资源渲染，不是手绘 mock；不启动业务程序，不抢焦点，不弹窗口。
+- **真实界面离屏渲染**：用业务程序集或业务 Rust crate 里的真实控件、样式和资源渲染，不是手绘 mock；不启动业务程序，不抢焦点，不弹窗口。
 - **结论可直接使用**：绑定错误解析成一行结论（如 `TextBlock.Text <- Path=CustomerNmae（数据源 OrderVm）`）；自动检查文本截断、被裁切、文本重叠、尺寸为 0、超出视口。
 - **为代理设计**：内置 MCP 服务器，作为 Antigravity / Claude Code / Codex 插件一条命令安装；代理调用一次即可拿到截图和 JSON 摘要。
 - **覆盖常见验证场景**：多主题 × 尺寸 × DPI 一次渲染并拼成总览图，修改前后像素对比，截取单个元素。
-- **交互步骤与动画取帧**：按顺序执行展开、输入、点击提交、切换 VisualState、执行命令等动作，每步截图并检查绑定与布局；动画按时刻（如 0 / 150 / 300 ms）取帧，结果可复现。
-- **GIF 导出**：把已取好的动画帧或按序排列的 PNG 编成循环预览，可裁剪到控件区域并添加首尾停顿。 [参数说明](references/cli.md#scriptsexport-gifps1)
-- **兼容面广**：WPF 支持 .NET Framework 4.7.2 / 4.8 / 4.8.1 与 .NET 5 – 10，Avalonia 支持 11.x / 12.x（.NET 8+），WinForms 同样支持 .NET Framework 4.7.2 – 4.8.1 与 .NET 5 – 10，按业务程序集自动识别技术栈、宿主框架与位数（含 x86）。
-- **可以强制执行**：业务项目登记视图后，代理结束本轮回答前会自动渲染改动涉及的页面，有绑定错误时让代理继续修复。
+- **离屏交互与动画抽帧**：按顺序执行展开、输入、点击提交、切换 VisualState、执行命令等动作，每步截图并检查绑定与布局；动画支持按固定时刻（如 `[0, 150, 300]`）或采样区间（`{ fromMs, toMs, fps }`）精确取帧，结果可复现。
+- **一键导出循环 GIF**：内置 MCP 工具 `export_gif` 与脚本 `export-gif.ps1`，把已取好的动画帧、步骤截图或有序 PNG 编成循环预览；支持按控件 `x:Name` 自动裁剪、等比缩放、`diff` 局部调色板优化与静止帧合并。
+- **多技术栈覆盖**：WPF（.NET Framework 4.7.2 – 4.8.1 / .NET 5 – 10）、Avalonia（11.x / 12.x / .NET 8+）、WinForms（.NET Framework 4.7.2 – 4.8.1 / .NET 5 – 10）与 Rust GPUI（0.2.x），按程序集引用或 `Cargo.toml` 自动识别技术栈、宿主框架与位数（含 x86）。
+- **可以强制执行**：业务项目登记视图后，代理结束本轮回答前会自动渲染改动涉及的页面，有绑定错误或失败时让代理继续修复。
 
-**适用范围**：只能在 **Windows** 上渲染（云端 Linux 容器中的代理会话用不了）。快照不包含 `Popup` / `ToolTip`、`HwndHost`、WebView 等原生内容，也不能证明性能；交互只覆盖能用代码确定性驱动的部分（见[交互步骤](references/steps.md#限制)，默认主题的鼠标悬停 / 按下样式截不到，拖拽、手势等真实输入不在范围内）。Avalonia 本期只支持初始截图、主题 / 尺寸 / DPI、绑定与布局检查、元素截图和快照对比，不支持 `windowHost` 与交互步骤，资源使用 `avares://`。WinForms 同样只支持初始截图、尺寸 / DPI、绑定与布局检查、元素截图和快照对比：只支持 `light` 主题，不支持 `windowHost`、交互步骤、松散 XAML 与资源字典；`DrawToBitmap` 画不出 `RichTextBox`、`WebBrowser`、ActiveX 等原生内容。不适用于 WinUI、UWP、MAUI。
+### 技术栈支持矩阵与适用范围
+
+| 技术栈 | 渲染方式 | 主题 | 绑定与布局检查 | 交互步骤 / GIF 抽帧 | 限制与备注 |
+| --- | --- | --- | --- | --- | --- |
+| **WPF** | `RenderTargetBitmap`（支持 `layout-only` 与屏外 `windowHost`） | `light` / `dark` | 完整支持 | 完整支持 | 含松散 XAML、资源字典、元素裁剪；`windowHost` 需交互式桌面 |
+| **Avalonia** | Headless + Skia `RenderTargetBitmap` | `light` / `dark` | 完整支持 | 暂不支持 | 含松散 AXAML、`avares://` 资源字典、元素裁剪；不支持 `windowHost` |
+| **WinForms** | 隐藏容器 `Form` + `DrawToBitmap` | 仅 `light` | 完整支持 | 暂不支持 | 支持元素裁剪；画不出 `RichTextBox` / `WebBrowser` / ActiveX 等原生内容 |
+| **Rust GPUI** | 屏外无焦点 `PopUp` + `PrintWindow`（DComp） | `light` / `dark` | 布局骨架（Rust 编译期强类型，无运行时绑定错误） | 暂不支持 | 源码链接业务 crate 并复用业务 `target/`；支持 `noDefaultFeatures` 跳过 CUDA 等重型依赖；需交互式桌面 |
+
+> 仅支持 **Windows**（云端 Linux 容器中的代理会话不可用）；不适用于 WinUI、UWP、MAUI。快照不包含 `Popup` / `ToolTip`、`HwndHost`、WebView 等原生内容，也不能证明性能；交互仅覆盖可由代码确定性驱动的动作（默认主题悬停/按下触发器、拖拽手势不在范围内，详见 [references/steps.md](references/steps.md#限制)）。
 
 ## 目录
 
 - [安装到代理](#安装到代理)
 - [代理能做什么](#代理能做什么)
+- [离屏交互与 GIF 动图导出](#离屏交互与-gif-动图导出)
 - [接入业务项目](#接入业务项目)
 - [命令行使用](#命令行使用)
 - [工作原理](#工作原理)
@@ -232,6 +243,35 @@ Codex 不装插件时也可以执行 `codex mcp add agent-render -- pwsh -NoProf
 
 `status` 为 `ok` / `binding-issues` / `failed:<阶段>`（多组合渲染的汇总为 `ok` / `binding-issues` / `failed`）。布局问题只是线索，不影响 `status`，由代理对照截图确认。完整字段见 [references/cli.md](references/cli.md)。
 
+## 离屏交互与 GIF 动图导出
+
+![离屏动画抽帧与 GIF 导出演示](docs/images/sample-animation.gif)
+
+> 以上动图由本工具真实离屏渲染抽帧（`animate.atMs` 25 fps 区间采样）并经 `export-gif.ps1`（`paletteMode: diff` + `mergeStaticFrames`）自动合成。
+
+除了静态页面截图，Agent Render 还可以在离屏进程里按步骤驱动控件状态与 Storyboard 动画，并把取出的帧直接合成循环 GIF，方便代理和开发者验收展开/折叠、状态切换与动效细节：
+
+1. **离屏驱动交互与动画抽帧**（WPF 支持）：
+   - 通过 `steps` 依次执行 `set`（改属性）、`setData`（改 ViewModel）、`invoke`（UI 自动化点击/切换）、`command`、`state`（VisualState）、`focus`、`animate`（Storyboard / EventTrigger 动画取帧）与 `custom`（自定义工厂步骤）。
+   - `animate.atMs` 支持离散时刻数组（如 `[0, 120, 240, 360]`）或连续采样区间（如 `{ "fromMs": 0, "toMs": 400, "fps": 25 }`，最多 300 帧），每帧带独立截图与 `changedBoundsDip` 变化区域，并自动拼成 `steps-overview.png`。
+2. **一键合成循环 GIF**（需要 FFmpeg 5.1+）：
+   - 代理可直接调用 MCP 工具 `export_gif`，或在命令行运行 `scripts/export-gif.ps1`。
+   - 支持按控件 `x:Name` 自动裁剪（`element` + `padding`）、等比缩放（`maxWidth`）、调色板模式（`paletteMode: "diff"` 优化局部动效色彩）、抖动策略（`dither`）、自动合并相邻静止帧（`mergeStaticFrames: true`）以及首尾停顿时间。
+
+示例：先对控件展开动画按 25 fps 抽帧，再按 `x:Name` 自动裁剪导出循环 GIF：
+
+```powershell
+# 1. 离屏执行交互步骤并按区间抽帧
+$renderDir = .\scripts\render.ps1 -AssemblyPath $ui -ViewType MyUi.Views.OrderView -Steps .\steps.json
+
+# 2. 按控件区域自动裁剪并合成循环 GIF（合并静止帧 + 局部 diff 调色板）
+.\scripts\export-gif.ps1 -RenderDir $renderDir -Step expand `
+    -Element OrderDrawer -Padding 12 -MaxWidth 640 `
+    -PaletteMode diff -MergeStaticFrames -OutputPath .\drawer-expand.gif
+```
+
+更多步骤语法与 GIF 参数见 [references/steps.md](references/steps.md) 与 [references/cli.md](references/cli.md#scriptsexport-gifps1)。
+
 ## 接入业务项目
 
 不接入也能用（代理传程序集路径和视图类型即可）。接入后代理可以按名称渲染页面，并在结束前自动验证：
@@ -287,19 +327,29 @@ $after = .\scripts\render.ps1 -AssemblyPath $ui -ViewType MyUi.Views.OrderView
 
 # Avalonia：-Stack 可省略（按程序集引用自动识别），宿主按业务程序集选 net8.0+ TFM 与 Avalonia 12.x 包（11.x 程序集仍走 11.3.22）
 $out = .\scripts\render.ps1 -AssemblyPath $avaUi -ViewType MyUi.Views.OrderView -Stack avalonia -Theme light
+
+# Rust / GPUI：按预设渲染（推荐，Cargo 增量构建并复用业务 workspace 的 target/ 目录）
+.\scripts\render.ps1 -Config C:\work\MyGpuiApp -Preset Dashboard
+
+# Rust / GPUI：直传 Cargo.toml 与视图工厂函数（-NoDefaultFeatures 可跳过 CUDA / 训练等重型非 UI 特性）
+.\scripts\render.ps1 -Stack gpui -CargoManifest C:\work\MyGpuiApp\Cargo.toml -Package my-workbench `
+    -ViewFactory my_workbench::preview::dashboard -AssetsFactory my_workbench::AppAssets -NoDefaultFeatures `
+    -Theme dark, light -Width 1440 -Height 900
 ```
 
-需要一次性定制视图创建过程时，可以用两步脚本：`new-agent-harness.ps1` 生成临时工程，修改其中的 `ViewFactory.cs`，再用 `invoke-agent-render.ps1` 渲染（旧的 `new-wpf-harness.ps1` / `invoke-wpf-render.ps1` 仍作为兼容入口保留）。全部参数、输出文件与退出码见 [references/cli.md](references/cli.md)。
+需要一次性定制视图创建过程时，可以用两步脚本：`new-agent-harness.ps1` 生成临时工程，修改其中的 `ViewFactory.cs`（或 GPUI 的 `src/view_factory.rs`），再用 `invoke-agent-render.ps1` 渲染（旧的 `new-wpf-harness.ps1` / `invoke-wpf-render.ps1` 仍作为兼容入口保留）。全部参数、输出文件与退出码见 [references/cli.md](references/cli.md)。
 
 **环境要求**：
 
 | 项目 | 要求 |
 | --- | --- |
-| 系统与 Shell | Windows；PowerShell 7+。`-WindowHost` 模式还需要交互式桌面会话 |
-| .NET SDK | 能构建目标框架的 SDK，例如 .NET 8 / 9 / 10 SDK（也能构建 .NET Framework 目标） |
+| 系统与 Shell | Windows；PowerShell 7+。WPF `-WindowHost` 与 Rust GPUI 还需要交互式桌面会话 |
+| .NET SDK | 能构建目标框架的 SDK，例如 .NET 8 / 9 / 10 SDK（MCP 服务器与 .NET 宿主必需；也能构建 .NET Framework 目标） |
 | 运行时 | WPF / WinForms 的 .NET 宿主需要对应版本的 `Microsoft.WindowsDesktop.App`；.NET Framework 宿主需要对应版本的 .NET Framework（Windows 10 / 11 自带 4.8 / 4.8.1）；Avalonia 宿主需要 .NET 8+ 运行时（自带 Skia，无 WindowsDesktop 依赖） |
 | .NET Framework 引用程序集 | 已安装 Developer Pack，或可以访问 NuGet（SDK 会自动还原） |
-| 目标程序 | WPF：.NET Framework 4.7.2 / 4.8 / 4.8.1 或 .NET 5 – 10（更早的 .NET Framework 程序集用 net472 宿主）；Avalonia：11.x / 12.x（.NET 8+）；WinForms：与 WPF 同一套推断规则，.NET Framework 4.7.2 – 4.8.1 或 .NET 5 – 10（更早的 .NET Framework 程序集用 net472 宿主）。不支持 .NET Core 3.x |
+| Rust 工具链（可选） | 渲染 Rust GPUI 视图时需要本机安装 `cargo` / `rustc`（MSVC 工具链），目标 crate 需提供 `lib` 目标 |
+| FFmpeg（可选） | 使用 `export_gif` / `export-gif.ps1` 导出动图时需要 FFmpeg 5.1+（含 `ffprobe`） |
+| 目标程序 | WPF：.NET Framework 4.7.2 / 4.8 / 4.8.1 或 .NET 5 – 10；Avalonia：11.x / 12.x（.NET 8+）；WinForms：.NET Framework 4.7.2 – 4.8.1 或 .NET 5 – 10；Rust GPUI：0.2.x。不支持 .NET Core 3.x |
 
 自查：`dotnet --list-sdks`、`dotnet --list-runtimes | Select-String WindowsDesktop`、`$PSVersionTable.PSVersion`。
 
@@ -307,24 +357,24 @@ $out = .\scripts\render.ps1 -AssemblyPath $avaUi -ViewType MyUi.Views.OrderView 
 
 ```mermaid
 flowchart LR
-    A["代理<br/>Codex / Claude Code"] -->|MCP 工具| B["MCP 服务器<br/>mcp/"]
+    A["代理<br/>Antigravity / Codex / Claude Code"] -->|MCP 工具| B["MCP 服务器<br/>mcp/"]
     U["命令行"] --> C
     B --> C["scripts/render.ps1<br/>预设 · 缓存 · 多组合"]
     C -->|生成或复用| D["临时宿主工程<br/>%TEMP%"]
-    D -->|独立 STA 进程| E["加载业务程序集<br/>创建视图 · 布局"]
-    E --> F["WPF / Avalonia：RenderTargetBitmap<br/>WinForms：DrawToBitmap → PNG"]
-    E --> G["绑定检查 · 布局检查"]
-    F --> H["summary.json<br/>截图 · 结论"]
+    D -->|独立进程| E[".NET：加载程序集 · 布局<br/>Rust GPUI：Cargo 源码链接"]
+    E --> F["WPF / Avalonia：RenderTargetBitmap<br/>WinForms：DrawToBitmap<br/>GPUI：屏外 PopUp + PrintWindow"]
+    E --> G["绑定检查 · 布局检查<br/>交互步骤 · 动画抽帧"]
+    F --> H["summary.json<br/>PNG / GIF 产物 · 结论"]
     G --> H
     H --> A
 ```
 
 每次渲染都在一个新的临时进程中完成：
 
-1. 按业务程序集推断技术栈、目标框架与位数，生成（或复用缓存的）宿主工程。
-2. 在 STA 线程中创建 `Application`，挂上绑定检查并自检，确认检查确实有效（WPF / Avalonia 挂绑定跟踪监听；WinForms 用一条故意写错的绑定跑同一套预检）。
-3. 创建视图（类型名、松散 XAML / AXAML、静态工厂或自定义 `ViewFactory.cs`），按模式完成布局：WPF 默认直接 Measure / Arrange，`-WindowHost` 时放进屏幕外窗口；Avalonia 挂到无头窗口；WinForms 放进**从不显示**的容器 `Form` 并强制创建句柄（触发 `Load`、不抢焦点）。
-4. 等待视图就绪后出图（WPF / Avalonia 用 `RenderTargetBitmap`，WinForms 用 `Control.DrawToBitmap`），遍历视觉树做布局检查，汇总成 `summary.json`。
+1. 按业务程序集引用或 `Cargo.toml` 推断技术栈、目标框架与位数，在 `%TEMP%\agent-render-cache` 生成（或复用缓存的）独立宿主工程（Rust GPUI 自动复用业务 workspace 的 `target/` 目录）。
+2. 启动渲染宿主：.NET 宿主在 STA 线程创建 `Application` 并挂上绑定检查与自检；GPUI 宿主安装 panic hook，创建无焦点屏外 `PopUp` 窗口并精确调整客户区尺寸。
+3. 创建真实视图并完成布局：WPF 默认直接 Measure / Arrange，`-WindowHost` 时放进屏幕外窗口；Avalonia 挂到无头窗口；WinForms 放进**从不显示**的容器 `Form` 并强制创建句柄；GPUI 将业务工厂返回的 `Entity<V>` 直接作为窗口根视图（兼容 `gpui_component::Root`）并等待帧稳定。
+4. 等待视图就绪后出图（WPF / Avalonia 用 `RenderTargetBitmap`，WinForms 用 `Control.DrawToBitmap`，GPUI 用 `PrintWindow(PW_CLIENTONLY | PW_RENDERFULLCONTENT)`），输出视觉树布局检查与 `summary.json`；配置了 `steps` 时继续按步交互/抽帧，并可交给 `export_gif` 合成循环动图。
 
 <details>
 <summary>宿主内部细节</summary>
@@ -398,8 +448,8 @@ agent-render/
 ├── skills/agent-render/  # Agent Skill（两家共用）与 Codex 元数据
 ├── hooks/                        # Stop hook：结束前渲染受影响视图
 ├── mcp/                          # MCP 服务器、启动器、桥接脚本与客户端测试
-├── scripts/                      # render / compare / 生成器 / 执行器 / 图像工具 / 项目授权（trust-project）
-├── assets/                       # 渲染宿主模板：wpf/、avalonia/、winforms/ 与共享的 shared/（Json、LayoutReport、RenderOutcome、HarnessConfig、HostSupport）
+├── scripts/                      # render / export-gif / compare / 生成器 / CargoHost / 执行器 / 图像工具 / 项目授权
+├── assets/                       # 渲染宿主模板：wpf/、avalonia/、winforms/、gpui/（Rust 运行时 crate）与共享的 shared/
 ├── templates/                    # 业务项目接入模板
 ├── references/                   # 详细文档
 ├── tests/                        # 端到端测试、插件清单检查与样例程序集
