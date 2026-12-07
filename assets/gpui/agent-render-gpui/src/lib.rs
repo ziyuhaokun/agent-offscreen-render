@@ -5,11 +5,12 @@
 //!         --background <auto|transparent|#RRGGBB> [--config <harness.json>]
 //!         [--element <name>] [--tool-version <ver>] [--window-host] [--delay-ms <ms>]`
 //! - Outputs: `snapshot.png`, `manifest.json`, `layout.json`, `binding-errors.txt`,
-//!            `binding-errors.json`, and `error.txt` on failure.
-//! - Exit codes: 0 = ok, 1 = failed, 3 = unsupported steps.
+//!            `binding-errors.json`, optional `steps.json` + `steps/<step>/`, and `error.txt` on failure.
+//! - Exit codes: 0 = ok, 1 = failed, 3 = step failed.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui::{
     App, Application, AssetSource, Bounds, Entity, Render, Window, WindowBounds, WindowKind,
@@ -17,6 +18,18 @@ use gpui::{
 };
 
 const MAX_PIXELS: u64 = 60_000_000;
+const MAX_WAIT_MS: u64 = 10_000;
+
+#[derive(Clone, Debug)]
+pub struct StepSpec {
+    pub name: Option<String>,
+    pub action: Option<String>,
+    pub custom_action: Option<String>,
+    pub args: HashMap<String, String>,
+    pub at_ms: Vec<u64>,
+    pub wait_ms: u64,
+    pub capture: bool,
+}
 
 #[derive(Clone, Debug)]
 pub struct HostArgs {
@@ -32,6 +45,8 @@ pub struct HostArgs {
     pub window_host: bool,
     pub delay_ms: u64,
     pub source_view_type: Option<String>,
+    pub steps: Vec<StepSpec>,
+    pub continue_on_error: bool,
 }
 
 impl HostArgs {
@@ -68,6 +83,8 @@ impl HostArgs {
 
         let out_dir = out_dir.ok_or_else(|| "缺少必需参数 --out".to_string())?;
         let mut source_view_type = None;
+        let mut steps = Vec::new();
+        let mut continue_on_error = false;
         if let Some(ref cfg) = config_path {
             if let Ok(raw) = std::fs::read_to_string(cfg) {
                 if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
@@ -76,10 +93,13 @@ impl HostArgs {
                         .and_then(|v| v.as_str())
                         .or_else(|| val.get("viewType").and_then(|v| v.as_str()))
                         .map(|s| s.to_string());
-                    if let Some(steps) = val.get("steps").and_then(|v| v.as_array()) {
-                        if !steps.is_empty() {
-                            write_failure(&out_dir, "GPUI 宿主本期不支持交互步骤（steps），请去掉 steps 后再渲染。", 3);
-                            std::process::exit(3);
+                    continue_on_error = val
+                        .get("continueOnError")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    if let Some(arr) = val.get("steps").and_then(|v| v.as_array()) {
+                        for item in arr {
+                            steps.push(parse_step_spec(item));
                         }
                     }
                 }
@@ -99,7 +119,53 @@ impl HostArgs {
             window_host,
             delay_ms,
             source_view_type,
+            steps,
+            continue_on_error,
         })
+    }
+}
+
+fn parse_step_spec(item: &serde_json::Value) -> StepSpec {
+    let name = item.get("name").and_then(|v| v.as_str()).map(|s| s.to_string());
+    let action = item.get("action").and_then(|v| v.as_str()).map(|s| s.to_string());
+    let custom_action = item
+        .get("customAction")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    let mut args = HashMap::new();
+    if let Some(arr) = item.get("args").and_then(|v| v.as_array()) {
+        for entry in arr {
+            if let Some(k) = entry.get("key").and_then(|v| v.as_str()) {
+                let v = entry
+                    .get("value")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default();
+                args.insert(k.to_string(), v.to_string());
+            }
+        }
+    }
+    let at_ms = item
+        .get("atMs")
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.iter().filter_map(|v| v.as_u64()).collect())
+        .unwrap_or_default();
+    let wait_ms = item
+        .get("waitMs")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0)
+        .min(MAX_WAIT_MS);
+    let capture = item
+        .get("capture")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    StepSpec {
+        name,
+        action,
+        custom_action,
+        args,
+        at_ms,
+        wait_ms,
+        capture,
     }
 }
 
@@ -116,7 +182,22 @@ where
     V: Render + 'static,
     F: FnOnce(&str, &mut Window, &mut App) -> Entity<V> + 'static,
 {
-    run_app(Application::new().with_assets(assets), factory)
+    run_app::<V, F, fn(&Entity<V>, &str, &HashMap<String, String>, &mut Window, &mut App) -> Result<(), String>>(
+        Application::new().with_assets(assets),
+        factory,
+        None,
+    )
+}
+
+/// Run the GPUI host with a custom `AssetSource` and a `custom` step handler.
+pub fn run_with_assets_and_steps<A, V, F, S>(assets: A, factory: F, step_handler: S) -> !
+where
+    A: AssetSource + 'static,
+    V: Render + 'static,
+    F: FnOnce(&str, &mut Window, &mut App) -> Entity<V> + 'static,
+    S: FnMut(&Entity<V>, &str, &HashMap<String, String>, &mut Window, &mut App) -> Result<(), String> + 'static,
+{
+    run_app(Application::new().with_assets(assets), factory, Some(step_handler))
 }
 
 /// Run the GPUI host without a custom `AssetSource`.
@@ -125,13 +206,28 @@ where
     V: Render + 'static,
     F: FnOnce(&str, &mut Window, &mut App) -> Entity<V> + 'static,
 {
-    run_app(Application::new(), factory)
+    run_app::<V, F, fn(&Entity<V>, &str, &HashMap<String, String>, &mut Window, &mut App) -> Result<(), String>>(
+        Application::new(),
+        factory,
+        None,
+    )
 }
 
-fn run_app<V, F>(app: Application, factory: F) -> !
+/// Run the GPUI host without a custom `AssetSource`, with a `custom` step handler.
+pub fn run_with_steps<V, F, S>(factory: F, step_handler: S) -> !
 where
     V: Render + 'static,
     F: FnOnce(&str, &mut Window, &mut App) -> Entity<V> + 'static,
+    S: FnMut(&Entity<V>, &str, &HashMap<String, String>, &mut Window, &mut App) -> Result<(), String> + 'static,
+{
+    run_app(Application::new(), factory, Some(step_handler))
+}
+
+fn run_app<V, F, S>(app: Application, factory: F, step_handler: Option<S>) -> !
+where
+    V: Render + 'static,
+    F: FnOnce(&str, &mut Window, &mut App) -> Entity<V> + 'static,
+    S: FnMut(&Entity<V>, &str, &HashMap<String, String>, &mut Window, &mut App) -> Result<(), String> + 'static,
 {
     let args = match HostArgs::parse() {
         Ok(a) => a,
@@ -192,7 +288,7 @@ where
                 // across mixed-DPI displays.
                 window.resize(size(px(req_w), px(req_h)));
                 let root = factory(&args.theme, window, cx);
-                schedule_capture(window, cx, args.clone(), bg_label, bg_source);
+                schedule_capture(window, cx, root.clone(), args.clone(), bg_label, bg_source, step_handler);
                 root
             },
         );
@@ -206,13 +302,18 @@ where
     std::process::exit(0);
 }
 
-fn schedule_capture(
+fn schedule_capture<V, S>(
     window: &mut Window,
     _cx: &mut App,
+    root: Entity<V>,
     args: HostArgs,
     bg_label: String,
     bg_source: String,
-) {
+    mut step_handler: Option<S>,
+) where
+    V: Render + 'static,
+    S: FnMut(&Entity<V>, &str, &HashMap<String, String>, &mut Window, &mut App) -> Result<(), String> + 'static,
+{
     // Wait 3 animation frames so layout, text shaping, image/SVG loading and D3D11 present settle,
     // then wait a short timer for DWM to latch the DirectComposition surface.
     let delay = Duration::from_millis(args.delay_ms);
@@ -224,20 +325,269 @@ fn schedule_capture(
                 window
                     .spawn(cx, async move |cx| {
                         cx.background_executor().timer(delay).await;
-                        let outcome = cx.update(|window, _| {
-                            capture_and_write(window, &args, &bg_label, &bg_source)
+                        let initial = cx.update(|window, _| {
+                            capture_and_write_initial(window, &args, &bg_label, &bg_source)
                         });
-                        let exit_code = match outcome {
-                            Ok(Ok(())) => 0,
+                        let (mut prev_frame, scale) = match initial {
+                            Ok(Ok(pair)) => pair,
                             Ok(Err(e)) => {
                                 write_failure(&args.out_dir, &e, 1);
-                                1
+                                println!("{} (exit=1)", args.out_dir.display());
+                                std::process::exit(1);
                             }
                             Err(e) => {
                                 write_failure(&args.out_dir, &format!("更新窗口上下文失败：{e}"), 1);
-                                1
+                                println!("{} (exit=1)", args.out_dir.display());
+                                std::process::exit(1);
                             }
                         };
+
+                        if args.steps.is_empty() {
+                            println!("{} (exit=0)", args.out_dir.display());
+                            std::process::exit(0);
+                        }
+
+                        let mut results: Vec<serde_json::Value> = Vec::with_capacity(args.steps.len());
+                        let mut any_failed = false;
+
+                        for (idx, step) in args.steps.iter().enumerate() {
+                            let step_num = idx + 1;
+                            let step_name = step
+                                .name
+                                .clone()
+                                .unwrap_or_else(|| format!("step-{step_num}"));
+                            let action_label = step.action.clone();
+
+                            if any_failed && !args.continue_on_error {
+                                results.push(serde_json::json!({
+                                    "index": step_num,
+                                    "name": step_name,
+                                    "action": action_label,
+                                    "status": "skipped",
+                                    "error": serde_json::Value::Null,
+                                    "snapshot": serde_json::Value::Null,
+                                    "changedBoundsDip": serde_json::Value::Null,
+                                    "bindingIssueCount": 0,
+                                    "bindingIssues": [],
+                                    "layoutIssueCount": 0,
+                                    "frames": [],
+                                    "dialogs": [],
+                                    "warnings": []
+                                }));
+                                continue;
+                            }
+
+                            let step_dir = args
+                                .out_dir
+                                .join("steps")
+                                .join(format!("{step_num:02}-{}", sanitize_dir_segment(&step_name)));
+
+                            match step.action.as_deref() {
+                                Some("custom") => {
+                                    let custom_action = step.custom_action.as_deref().unwrap_or("");
+                                    let action_res = cx.update(|window, app| {
+                                        let res = match step_handler.as_mut() {
+                                            Some(handler) => handler(&root, custom_action, &step.args, window, app),
+                                            None => Err("未注册 GPUI custom 步骤处理器：请使用 -FactoryFile 提供实现 pub fn run_step 的 view_factory.rs。".into()),
+                                        };
+                                        window.refresh();
+                                        res
+                                    });
+
+                                    // Only wait for DWM latch when capturing this step or when an explicit waitMs is requested.
+                                    // When capture=false & waitMs=0 (e.g. triggering an animation right before an animate step),
+                                    // proceed immediately so frame sampling starts at t=0ms.
+                                    if step.capture || step.wait_ms > 0 {
+                                        cx.background_executor().timer(Duration::from_millis(30)).await;
+                                        let _ = cx.update(|window, _| window.refresh());
+                                        let settle_ms = if step.capture { step.wait_ms.max(50) } else { step.wait_ms };
+                                        cx.background_executor().timer(Duration::from_millis(settle_ms)).await;
+                                    }
+
+                                    match action_res {
+                                        Ok(Ok(())) => {
+                                            let mut snap_val = serde_json::Value::Null;
+                                            let mut changed_val = serde_json::Value::Null;
+                                            let mut cap_err: Option<String> = None;
+                                            if step.capture {
+                                                match cx.update(|window, _| capture_frame(window)) {
+                                                    Ok(Ok(frame)) => {
+                                                        if let Err(e) = std::fs::create_dir_all(&step_dir) {
+                                                            cap_err = Some(format!("创建步骤目录失败：{e}"));
+                                                        } else {
+                                                            let snap_path = step_dir.join("snapshot.png");
+                                                            if let Err(e) = save_png(&snap_path, &frame) {
+                                                                cap_err = Some(e);
+                                                            } else {
+                                                                changed_val = changed_bounds_json(&prev_frame, &frame, scale);
+                                                                prev_frame = frame;
+                                                                snap_val = serde_json::Value::String(snap_path.to_string_lossy().into_owned());
+                                                            }
+                                                        }
+                                                    }
+                                                    Ok(Err(e)) => cap_err = Some(e),
+                                                    Err(e) => cap_err = Some(format!("更新窗口上下文失败：{e}")),
+                                                }
+                                            }
+                                            if let Some(err_msg) = cap_err {
+                                                any_failed = true;
+                                                results.push(make_step_json(step_num, &step_name, action_label.as_deref(), "failed", Some(&err_msg), snap_val, changed_val, Vec::new()));
+                                            } else {
+                                                results.push(make_step_json(step_num, &step_name, action_label.as_deref(), "ok", None, snap_val, changed_val, Vec::new()));
+                                            }
+                                        }
+                                        Ok(Err(msg)) => {
+                                            any_failed = true;
+                                            let fail_snap = capture_failure_snapshot(cx, &step_dir);
+                                            results.push(make_step_json(step_num, &step_name, action_label.as_deref(), "failed", Some(&msg), fail_snap, serde_json::Value::Null, Vec::new()));
+                                        }
+                                        Err(e) => {
+                                            any_failed = true;
+                                            let msg = format!("更新窗口上下文失败：{e}");
+                                            results.push(make_step_json(step_num, &step_name, action_label.as_deref(), "failed", Some(&msg), serde_json::Value::Null, serde_json::Value::Null, Vec::new()));
+                                        }
+                                    }
+                                }
+                                Some("animate") => {
+                                    if step.at_ms.is_empty() {
+                                        any_failed = true;
+                                        results.push(make_step_json(step_num, &step_name, action_label.as_deref(), "failed", Some("animate 步骤缺少 atMs 采样时刻。"), serde_json::Value::Null, serde_json::Value::Null, Vec::new()));
+                                        continue;
+                                    }
+                                    if let Err(e) = std::fs::create_dir_all(&step_dir) {
+                                        any_failed = true;
+                                        let msg = format!("创建步骤目录失败：{e}");
+                                        results.push(make_step_json(step_num, &step_name, action_label.as_deref(), "failed", Some(&msg), serde_json::Value::Null, serde_json::Value::Null, Vec::new()));
+                                        continue;
+                                    }
+
+                                    let start = Instant::now();
+                                    let mut raw_frames: Vec<(usize, u64, CapturedFrame)> = Vec::with_capacity(step.at_ms.len());
+                                    let mut step_err: Option<String> = None;
+
+                                    // Buffer raw frames in memory during real-time sampling so PNG encoding
+                                    // never starves the GPUI paint loop (especially in debug builds).
+                                    for (frame_idx, &target_ms) in step.at_ms.iter().enumerate() {
+                                        let _ = cx.update(|window, _| window.refresh());
+                                        let elapsed = start.elapsed();
+                                        let target = Duration::from_millis(target_ms);
+                                        let wait = if target > elapsed {
+                                            target - elapsed
+                                        } else {
+                                            // Always yield briefly so GPUI can process WM_PAINT and present D3D11.
+                                            Duration::from_millis(16)
+                                        };
+                                        cx.background_executor().timer(wait).await;
+
+                                        match cx.update(|window, _| capture_frame(window)) {
+                                            Ok(Ok(frame)) => {
+                                                raw_frames.push((frame_idx, target_ms, frame));
+                                            }
+                                            Ok(Err(e)) => {
+                                                step_err = Some(e);
+                                                break;
+                                            }
+                                            Err(e) => {
+                                                step_err = Some(format!("更新窗口上下文失败：{e}"));
+                                                break;
+                                            }
+                                        }
+                                    }
+
+                                    let mut frames_json: Vec<serde_json::Value> = Vec::with_capacity(raw_frames.len());
+                                    let mut last_frame: Option<CapturedFrame> = None;
+                                    let mut last_changed = serde_json::Value::Null;
+
+                                    for (frame_idx, target_ms, frame) in raw_frames {
+                                        let frame_path = step_dir.join(format!("frame-{frame_idx:03}-{target_ms:04}ms.png"));
+                                        if let Err(e) = save_png(&frame_path, &frame) {
+                                            step_err = Some(e);
+                                            break;
+                                        }
+                                        let changed = changed_bounds_json(&prev_frame, &frame, scale);
+                                        last_changed = changed.clone();
+                                        prev_frame = frame.clone();
+                                        last_frame = Some(frame);
+                                        frames_json.push(serde_json::json!({
+                                            "atMs": target_ms,
+                                            "snapshot": frame_path.to_string_lossy(),
+                                            "changedBoundsDip": changed
+                                        }));
+                                    }
+
+                                    let mut snap_val = serde_json::Value::Null;
+                                    if let Some(ref lf) = last_frame {
+                                        let snap_path = step_dir.join("snapshot.png");
+                                        if save_png(&snap_path, lf).is_ok() {
+                                            snap_val = serde_json::Value::String(snap_path.to_string_lossy().into_owned());
+                                        }
+                                    }
+                                    if step.wait_ms > 0 {
+                                        cx.background_executor().timer(Duration::from_millis(step.wait_ms)).await;
+                                    }
+                                    if let Some(err_msg) = step_err {
+                                        any_failed = true;
+                                        results.push(make_step_json(step_num, &step_name, action_label.as_deref(), "failed", Some(&err_msg), snap_val, last_changed, frames_json));
+                                    } else {
+                                        results.push(make_step_json(step_num, &step_name, action_label.as_deref(), "ok", None, snap_val, last_changed, frames_json));
+                                    }
+                                }
+                                None => {
+                                    if step.wait_ms > 0 {
+                                        cx.background_executor().timer(Duration::from_millis(step.wait_ms)).await;
+                                    }
+                                    let mut snap_val = serde_json::Value::Null;
+                                    let mut changed_val = serde_json::Value::Null;
+                                    let mut cap_err: Option<String> = None;
+                                    if step.capture {
+                                        match cx.update(|window, _| {
+                                            window.refresh();
+                                            capture_frame(window)
+                                        }) {
+                                            Ok(Ok(frame)) => {
+                                                if let Err(e) = std::fs::create_dir_all(&step_dir) {
+                                                    cap_err = Some(format!("创建步骤目录失败：{e}"));
+                                                } else {
+                                                    let snap_path = step_dir.join("snapshot.png");
+                                                    if let Err(e) = save_png(&snap_path, &frame) {
+                                                        cap_err = Some(e);
+                                                    } else {
+                                                        changed_val = changed_bounds_json(&prev_frame, &frame, scale);
+                                                        prev_frame = frame;
+                                                        snap_val = serde_json::Value::String(snap_path.to_string_lossy().into_owned());
+                                                    }
+                                                }
+                                            }
+                                            Ok(Err(e)) => cap_err = Some(e),
+                                            Err(e) => cap_err = Some(format!("更新窗口上下文失败：{e}")),
+                                        }
+                                    }
+                                    if let Some(err_msg) = cap_err {
+                                        any_failed = true;
+                                        results.push(make_step_json(step_num, &step_name, None, "failed", Some(&err_msg), snap_val, changed_val, Vec::new()));
+                                    } else {
+                                        results.push(make_step_json(step_num, &step_name, None, "ok", None, snap_val, changed_val, Vec::new()));
+                                    }
+                                }
+                                Some(other) => {
+                                    any_failed = true;
+                                    let msg = format!("GPUI 宿主不支持动作 '{other}'（支持 animate、custom 及无动作延时截图步骤）。");
+                                    let fail_snap = capture_failure_snapshot(cx, &step_dir);
+                                    results.push(make_step_json(step_num, &step_name, Some(other), "failed", Some(&msg), fail_snap, serde_json::Value::Null, Vec::new()));
+                                }
+                            }
+                        }
+
+                        if let Err(e) = std::fs::write(
+                            args.out_dir.join("steps.json"),
+                            serde_json::to_string_pretty(&results).unwrap(),
+                        ) {
+                            write_failure(&args.out_dir, &format!("写入 steps.json 失败：{e}"), 1);
+                            println!("{} (exit=1)", args.out_dir.display());
+                            std::process::exit(1);
+                        }
+
+                        let exit_code = if any_failed { 3 } else { 0 };
                         println!("{} (exit={exit_code})", args.out_dir.display());
                         std::process::exit(exit_code);
                     })
@@ -247,13 +597,123 @@ fn schedule_capture(
     });
 }
 
+fn make_step_json(
+    index: usize,
+    name: &str,
+    action: Option<&str>,
+    status: &str,
+    error: Option<&str>,
+    snapshot: serde_json::Value,
+    changed_bounds_dip: serde_json::Value,
+    frames: Vec<serde_json::Value>,
+) -> serde_json::Value {
+    serde_json::json!({
+        "index": index,
+        "name": name,
+        "action": action,
+        "status": status,
+        "error": error,
+        "snapshot": snapshot,
+        "changedBoundsDip": changed_bounds_dip,
+        "bindingIssueCount": 0,
+        "bindingIssues": [],
+        "layoutIssueCount": 0,
+        "frames": frames,
+        "dialogs": [],
+        "warnings": []
+    })
+}
+
+fn capture_failure_snapshot(cx: &mut gpui::AsyncWindowContext, step_dir: &Path) -> serde_json::Value {
+    if let Ok(Ok(frame)) = cx.update(|window, _| capture_frame(window)) {
+        if std::fs::create_dir_all(step_dir).is_ok() {
+            let snap_path = step_dir.join("snapshot.png");
+            if save_png(&snap_path, &frame).is_ok() {
+                return serde_json::Value::String(snap_path.to_string_lossy().into_owned());
+            }
+        }
+    }
+    serde_json::Value::Null
+}
+
+fn sanitize_dir_segment(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for ch in name.chars() {
+        if ch.is_alphanumeric() || ch == '-' || ch == '_' {
+            out.push(ch);
+        } else {
+            out.push('-');
+        }
+    }
+    let trimmed = out.trim_matches('-');
+    if trimmed.is_empty() {
+        "step".to_string()
+    } else {
+        trimmed.chars().take(48).collect()
+    }
+}
+
+#[derive(Clone)]
+struct CapturedFrame {
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+}
+
+fn save_png(path: &Path, frame: &CapturedFrame) -> Result<(), String> {
+    image::save_buffer(
+        path,
+        &frame.rgba,
+        frame.width,
+        frame.height,
+        image::ColorType::Rgba8,
+    )
+    .map_err(|e| format!("保存 {} 失败：{e}", path.display()))
+}
+
+fn changed_bounds_json(prev: &CapturedFrame, curr: &CapturedFrame, scale: f32) -> serde_json::Value {
+    let scale_f = if scale > 0.0 { scale as f64 } else { 1.0 };
+    if prev.width != curr.width || prev.height != curr.height {
+        return serde_json::json!([
+            0.0,
+            0.0,
+            round1(curr.width as f64 / scale_f),
+            round1(curr.height as f64 / scale_f)
+        ]);
+    }
+    let w = curr.width as usize;
+    let h = curr.height as usize;
+    let mut min_x = w;
+    let mut min_y = h;
+    let mut max_x = 0usize;
+    let mut max_y = 0usize;
+    let mut changed = false;
+    for y in 0..h {
+        let row = y * w * 4;
+        for x in 0..w {
+            let off = row + x * 4;
+            if prev.rgba[off..off + 4] != curr.rgba[off..off + 4] {
+                changed = true;
+                if x < min_x { min_x = x; }
+                if x > max_x { max_x = x; }
+                if y < min_y { min_y = y; }
+                if y > max_y { max_y = y; }
+            }
+        }
+    }
+    if !changed {
+        return serde_json::Value::Null;
+    }
+    serde_json::json!([
+        round1(min_x as f64 / scale_f),
+        round1(min_y as f64 / scale_f),
+        round1((max_x - min_x + 1) as f64 / scale_f),
+        round1((max_y - min_y + 1) as f64 / scale_f)
+    ])
+}
+
 #[cfg(windows)]
-fn capture_and_write(
-    window: &Window,
-    args: &HostArgs,
-    bg_label: &str,
-    bg_source: &str,
-) -> Result<(), String> {
+fn capture_frame(window: &Window) -> Result<CapturedFrame, String> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows::Win32::Foundation::{HWND, RECT};
     use windows::Win32::Graphics::Gdi::*;
@@ -331,11 +791,30 @@ fn capture_and_write(
     if !nonblank {
         return Err("截图全黑：窗口可能尚未完成首帧绘制，或当前无交互式桌面会话。".into());
     }
+    Ok(CapturedFrame {
+        width: w,
+        height: h,
+        rgba: buf,
+    })
+}
+
+#[cfg(not(windows))]
+fn capture_frame(_: &Window) -> Result<CapturedFrame, String> {
+    Err("GPUI 宿主当前仅支持 Windows。".into())
+}
+
+fn capture_and_write_initial(
+    window: &Window,
+    args: &HostArgs,
+    bg_label: &str,
+    bg_source: &str,
+) -> Result<(CapturedFrame, f32), String> {
+    let frame = capture_frame(window)?;
+    let (w, h) = (frame.width, frame.height);
 
     std::fs::create_dir_all(&args.out_dir).map_err(|e| e.to_string())?;
     let png_path = args.out_dir.join("snapshot.png");
-    image::save_buffer(&png_path, &buf, w, h, image::ColorType::Rgba8)
-        .map_err(|e| format!("保存 snapshot.png 失败：{e}"))?;
+    save_png(&png_path, &frame)?;
 
     let sha256 = sha256_file(&png_path)?;
     let vp = window.viewport_size();
@@ -410,17 +889,7 @@ fn capture_and_write(
         serde_json::to_string_pretty(&manifest).unwrap(),
     )
     .map_err(|e| e.to_string())?;
-    Ok(())
-}
-
-#[cfg(not(windows))]
-fn capture_and_write(
-    _: &Window,
-    _: &HostArgs,
-    _: &str,
-    _: &str,
-) -> Result<(), String> {
-    Err("GPUI 宿主当前仅支持 Windows。".into())
+    Ok((frame, scale))
 }
 
 fn write_failure(out_dir: &Path, message: &str, exit_code: i32) {

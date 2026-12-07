@@ -157,15 +157,23 @@ fn main() {
     }
 
     $useCustomFactoryFile = [bool]$FactoryFile -or (-not $ViewFactory)
+    $hasStepHandler = $false
     if ($useCustomFactoryFile) {
         $srcFactory = if ($FactoryFile) { $FactoryFile } else { Join-Path $PSScriptRoot '..\assets\gpui\view_factory.rs' }
         Copy-Item -LiteralPath $srcFactory -Destination (Join-Path $WorkDir 'src\view_factory.rs') -Force
+        $hasStepHandler = (Get-Content -LiteralPath $srcFactory -Raw) -match '\bfn\s+run_step\b'
     }
 
     $factoryExpr = if ($useCustomFactoryFile) { 'view_factory::create' } else { $ViewFactory }
     $modLine = if ($useCustomFactoryFile) { "mod view_factory;`n`n" } else { '' }
-    $runCall = if ($AssetsFactory) {
+    $runCall = if ($AssetsFactory -and $hasStepHandler) {
+        "agent_render_gpui::run_with_assets_and_steps($AssetsFactory, $factoryExpr, view_factory::run_step)"
+    }
+    elseif ($AssetsFactory) {
         "agent_render_gpui::run_with_assets($AssetsFactory, $factoryExpr)"
+    }
+    elseif ($hasStepHandler) {
+        "agent_render_gpui::run_with_steps($factoryExpr, view_factory::run_step)"
     }
     else {
         "agent_render_gpui::run($factoryExpr)"

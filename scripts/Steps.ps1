@@ -1,4 +1,4 @@
-# 交互步骤的规范化（由 new-agent-harness.ps1 与 render.ps1 点引用）。
+﻿# 交互步骤的规范化（由 new-agent-harness.ps1 与 render.ps1 点引用）。
 # 用户写法：每步一个对象，可选 name / waitMs / waitFor / timeoutMs / capture，加至多一个动作字段：
 #   set / setData / invoke / command / state / focus / animate / custom（见 docs/design/interaction-steps.md）。
 # 宿主（assets/Steps.cs）读取扁平结构：action + 字段；所有值统一写成不变区域字符串，JSON null 写成 clear=true。
@@ -87,14 +87,25 @@ function ConvertTo-HarnessSteps([string]$Steps, [string]$FactoryFile, [string]$S
         if (-not (Get-Command Get-AgentRenderStackProfile -ErrorAction SilentlyContinue)) { . (Join-Path $PSScriptRoot 'Stack.ps1') }
         $stepProfile = Get-AgentRenderStackProfile $Stack
         if (-not $stepProfile.SupportsSteps) {
-            throw "$($stepProfile.DisplayName) 宿主不支持交互步骤：custom 步骤（以及任何 steps）只在 WPF 宿主上可用，请去掉 -Steps。"
+            throw "$($stepProfile.DisplayName) 宿主不支持交互步骤：custom 步骤（以及任何 steps）仅在支持交互步骤的宿主上可用，请去掉 -Steps。"
         }
-        $factorySource = if ($FactoryFile) { $FactoryFile } else { Join-Path $PSScriptRoot "..\assets\$Stack\ViewFactory.cs" }
-        if (-not (Test-Path -LiteralPath $factorySource)) { throw "找不到工厂文件：$factorySource" }
-        $factoryText = Get-Content -LiteralPath $factorySource -Raw
-        if ($factoryText -notmatch 'RunStepAsync') {
-            throw "步骤里有 custom，但工厂$(if ($FactoryFile) { " $FactoryFile" } else { '（默认 ViewFactory.cs）' })没有实现 RunStepAsync。" +
-                "请在工厂中实现 RunStepAsync(FrameworkElement view, string action, IReadOnlyDictionary<string, string> args)，或去掉 custom 步骤。"
+        if ($Stack -eq 'gpui') {
+            $factorySource = if ($FactoryFile) { $FactoryFile } else { Join-Path $PSScriptRoot '..\assets\gpui\view_factory.rs' }
+            if (-not (Test-Path -LiteralPath $factorySource)) { throw "找不到工厂文件：$factorySource" }
+            $factoryText = Get-Content -LiteralPath $factorySource -Raw
+            if ($factoryText -notmatch '\bfn\s+run_step\b') {
+                throw "步骤里有 custom，但 GPUI 工厂$(if ($FactoryFile) { " $FactoryFile" } else { '（默认 view_factory.rs）' })没有实现 run_step。" +
+                    "请在工厂中实现 pub fn run_step(root: &Entity<V>, action: &str, args: &HashMap<String, String>, window: &mut Window, cx: &mut App) -> Result<(), String>，或去掉 custom 步骤。"
+            }
+        }
+        else {
+            $factorySource = if ($FactoryFile) { $FactoryFile } else { Join-Path $PSScriptRoot "..\assets\$Stack\ViewFactory.cs" }
+            if (-not (Test-Path -LiteralPath $factorySource)) { throw "找不到工厂文件：$factorySource" }
+            $factoryText = Get-Content -LiteralPath $factorySource -Raw
+            if ($factoryText -notmatch 'RunStepAsync') {
+                throw "步骤里有 custom，但工厂$(if ($FactoryFile) { " $FactoryFile" } else { '（默认 ViewFactory.cs）' })没有实现 RunStepAsync。" +
+                    "请在工厂中实现 RunStepAsync(FrameworkElement view, string action, IReadOnlyDictionary<string, string> args)，或去掉 custom 步骤。"
+            }
         }
     }
     $index = 0
@@ -111,6 +122,9 @@ function ConvertTo-HarnessSteps([string]$Steps, [string]$FactoryFile, [string]$S
         if ($step.name) { $out.name = [string]$step.name }
         if ($actions.Count -eq 1) {
             $action = $actions[0]
+            if ($Stack -eq 'gpui' -and $action -notin 'animate', 'custom') {
+                throw "${where}的 $action 动作仅 WPF 宿主支持；GPUI 宿主支持 animate（按时刻/fps 实时录帧）、custom（调用 view_factory::run_step）以及无动作的延时截图步骤（waitMs）。"
+            }
             $out.action = $action
             $p = $step[$action]
             if ($action -eq 'focus' -or $action -eq 'invoke') {
@@ -141,7 +155,19 @@ function ConvertTo-HarnessSteps([string]$Steps, [string]$FactoryFile, [string]$S
             }
             foreach ($key in $need) { if (-not $p.ContainsKey($key)) { throw "${where}的 $action 缺少 $key。" } }
             if ($action -eq 'command' -and -not ($p.ContainsKey('element') -xor $p.ContainsKey('path'))) { throw "${where}的 command 需要 element 或 path 之一。" }
-            if ($action -eq 'animate' -and -not ($p.ContainsKey('storyboard') -xor $p.ContainsKey('trigger'))) { throw "${where}的 animate 需要 storyboard 或 trigger 之一。" }
+            if ($action -eq 'animate') {
+                if ($Stack -eq 'gpui') {
+                    if ($p.ContainsKey('storyboard') -or $p.ContainsKey('trigger') -or $p.ContainsKey('element')) {
+                        throw "${where}的 animate 在 GPUI 宿主上只需传入 atMs（毫秒数组或 { fromMs, toMs, fps | stepMs }），不支持 storyboard / trigger / element。"
+                    }
+                    if (-not $p.ContainsKey('atMs')) {
+                        throw "${where}的 animate 在 GPUI 宿主上需要 atMs（毫秒数组或 { fromMs, toMs, fps | stepMs }）。"
+                    }
+                }
+                elseif (-not ($p.ContainsKey('storyboard') -xor $p.ContainsKey('trigger'))) {
+                    throw "${where}的 animate 需要 storyboard 或 trigger 之一。"
+                }
+            }
 
             if ($p.ContainsKey('element')) { $out.element = ConvertTo-StepElement $p.element $where }
             foreach ($key in 'property', 'path', 'state', 'storyboard', 'trigger') { if ($p.ContainsKey($key)) { $out[$key] = [string]$p[$key] } }
@@ -160,7 +186,10 @@ function ConvertTo-HarnessSteps([string]$Steps, [string]$FactoryFile, [string]$S
             }
         }
         foreach ($key in 'waitMs', 'timeoutMs') { if ($step.ContainsKey($key)) { $out[$key] = [int]$step[$key] } }
-        if ($step.ContainsKey('waitFor')) { $out.waitFor = [string]$step.waitFor }
+        if ($step.ContainsKey('waitFor')) {
+            if ($Stack -eq 'gpui') { throw "${where}的 waitFor 仅 WPF 宿主支持；GPUI 宿主请使用 waitMs 或 custom 步骤。" }
+            $out.waitFor = [string]$step.waitFor
+        }
         if ($step.ContainsKey('capture')) { $out.capture = [bool]$step.capture }
         $out
     }

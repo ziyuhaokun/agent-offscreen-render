@@ -10,7 +10,7 @@
 | 预设 | `agent-render.json`（兼容旧 `wpf-render.json`）视图中的 `steps`（以及 `continueOnError`、`animations`） |
 | 命令行 | `render.ps1 -Steps <JSON 数组字符串或文件路径> [-ContinueOnError] [-Animations settle]`；两步脚本同样在 `new-agent-harness.ps1` 上传入 |
 
-步骤写入宿主的 `harness.json`，修改步骤不需要重新构建宿主。步骤**不能**与多个主题 / 尺寸 / DPI 同时使用，需要时对每个组合分别渲染。Avalonia 与 WinForms 宿主本期不支持交互步骤：传 `steps` 会返回 `failed:step`（退出码 3），不会静默忽略；需要交互验证时改用 WPF 宿主。
+步骤写入宿主的 `harness.json`，修改步骤不需要重新构建宿主。步骤**不能**与多个主题 / 尺寸 / DPI 同时使用，需要时对每个组合分别渲染。Avalonia 与 WinForms 宿主本期不支持交互步骤：传 `steps` 会返回 `failed:step`（退出码 3），不会静默忽略。Rust GPUI 宿主支持 `animate`（仅需 `atMs`，按真实经过时间连续录帧）、`custom`（调用 `view_factory.rs` 中的 `pub fn run_step`）以及无动作的延时截图步骤（`waitMs`）。
 
 ```json
 "steps": [
@@ -87,6 +87,20 @@ public static Task RunStepAsync(FrameworkElement view, string action, IReadOnlyD
 ```
 
 宿主通过反射查找该方法：未实现时不影响编译，只有用到 `custom` 步骤才报错。`args` 的值统一为字符串。
+
+**Rust GPUI 自定义步骤与录帧**：在 `view_factory.rs`（经 `-FactoryFile` 或默认样例）中额外实现：
+
+```rust
+pub fn run_step(
+    root: &Entity<MyView>,
+    action: &str,
+    args: &std::collections::HashMap<String, String>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Result<(), String>
+```
+
+宿主生成器（`CargoHost.ps1`）检测到 `fn run_step` 后会自动接入 `agent_render_gpui::run_with_steps` / `run_with_assets_and_steps`；配合 `animate: { atMs: { fromMs: 0, toMs: 600, fps: 15 } }` 可实时录帧并用 `export-gif.ps1` / `export_gif` 导出循环 GIF。
 
 ## 结果
 

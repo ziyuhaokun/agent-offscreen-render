@@ -2,6 +2,15 @@
 
 版本号记录在 `VERSION`，并与 `.claude-plugin/plugin.json`、`.codex-plugin/plugin.json`、`plugin.json`、`mcp/AgentRender/AgentRender.csproj` 保持一致（`tests/validate-plugins.ps1` 检查）。渲染结果的 `manifest.json` / `summary.json` 记录生成它的 `toolVersion`。
 
+## 2.5.0 – 2026-12-07
+
+### Rust GPUI 离屏渲染与原生动作/GIF 录制
+- 新增 Rust GPUI（0.2.x）离屏渲染技术栈（`-Stack gpui` / `cargoManifest`），通过独立临时 Cargo 宿主工程源码链接业务 crate 并复用业务 workspace 的 `target/` 目录，支持 `noDefaultFeatures` / `features`、`light` / `dark` 主题、多组合矩阵与快照对比。
+- 扩展 GPUI 原生步骤驱动与实时录帧能力：
+  - 支持 `animate: { atMs }`（离散时刻数组或 `{ fromMs, toMs, fps | stepMs }`）实时采样，录制循环内采用内存帧缓冲 + 让出事件循环完成 D3D11 呈现，采样结束后再统一编码 PNG，避免 debug 模式下 PNG 压缩阻塞动画重绘。
+  - 支持 `custom` 步骤调用 `view_factory.rs` 中的 `pub fn run_step(&Entity<V>, &str, &HashMap<String, String>, &mut Window, &mut App) -> Result<(), String>`，由 `CargoHost.ps1` 自动检测并绑定 `run_with_steps` / `run_with_assets_and_steps` 入口（未实现 `run_step` 的既有工程保持完全兼容）。
+  - 支持无动作 `waitMs` 延时截图步骤，计算逐帧 `changedBoundsDip` 并输出标准 `steps.json` 与 `steps-overview.png`，直接兼容 `export-gif.ps1` 与 MCP 工具 `export_gif`。
+
 ## 2.4.0 – 2026-12-03
 
 ### 动画抽帧与 GIF 导出增强

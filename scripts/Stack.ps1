@@ -39,9 +39,9 @@ function Get-AgentRenderStackProfile([string]$Stack) {
         'gpui' {
             return [pscustomobject]@{
                 Stack = 'gpui'; DisplayName = 'GPUI (Rust)'; HostDir = 'gpui'; BuildSystem = 'cargo'
-                # GPUI 为 Rust 编译期强类型 UI：无 XAML / 资源字典 / 运行时绑定跟踪；通过屏外 PopUp 窗口截图。
+                # GPUI 为 Rust 编译期强类型 UI：无 XAML / 资源字典 / 运行时绑定跟踪；通过屏外 PopUp 窗口截图，支持 animate 实时录帧、custom 步骤与延时截图。
                 SupportsXaml = $false; SupportsResourceDictionary = $false; SupportsPackDictionary = $false
-                SupportsWindowHost = $false; SupportsSteps = $false; SupportsDarkTheme = $true; SupportsBindingTrace = $false
+                SupportsWindowHost = $false; SupportsSteps = $true; SupportsDarkTheme = $true; SupportsBindingTrace = $false
             }
         }
         default { throw "未知技术栈：$Stack（可选 $($script:AgentRenderStacks -join ' / ')）" }

@@ -8,7 +8,7 @@
 *Give your agent eyes on WPF, Avalonia, WinForms and Rust GPUI.*
 
 [![CI](https://github.com/ayueryi/wpf-offscreen-render/actions/workflows/ci.yml/badge.svg)](https://github.com/ayueryi/wpf-offscreen-render/actions/workflows/ci.yml)
-![version](https://img.shields.io/badge/version-2.4.0-blue)
+![version](https://img.shields.io/badge/version-2.5.0-blue)
 ![WPF](https://img.shields.io/badge/WPF-.NET%20Framework%204.7.2%20%E2%80%93%20.NET%2010-512BD4)
 ![Avalonia](https://img.shields.io/badge/Avalonia-11.x%20%2F%2012.x%20%2F%20.NET%208%2B-8B44AC)
 ![WinForms](https://img.shields.io/badge/WinForms-.NET%20Framework%204.7.2%20%E2%80%93%20.NET%2010-0E7A9F)
@@ -42,7 +42,7 @@
 | **WPF** | `RenderTargetBitmap`（支持 `layout-only` 与屏外 `windowHost`） | `light` / `dark` | 完整支持 | 完整支持 | 含松散 XAML、资源字典、元素裁剪；`windowHost` 需交互式桌面 |
 | **Avalonia** | Headless + Skia `RenderTargetBitmap` | `light` / `dark` | 完整支持 | 暂不支持 | 含松散 AXAML、`avares://` 资源字典、元素裁剪；不支持 `windowHost` |
 | **WinForms** | 隐藏容器 `Form` + `DrawToBitmap` | 仅 `light` | 完整支持 | 暂不支持 | 支持元素裁剪；画不出 `RichTextBox` / `WebBrowser` / ActiveX 等原生内容 |
-| **Rust GPUI** | 屏外无焦点 `PopUp` + `PrintWindow`（DComp） | `light` / `dark` | 布局骨架（Rust 编译期强类型，无运行时绑定错误） | 暂不支持 | 源码链接业务 crate 并复用业务 `target/`；支持 `noDefaultFeatures` 跳过 CUDA 等重型依赖；需交互式桌面 |
+| **Rust GPUI** | 屏外无焦点 `PopUp` + `PrintWindow`（DComp） | `light` / `dark` | 布局骨架（Rust 编译期强类型，无运行时绑定错误） | 支持实时录帧（`animate.atMs`）、`custom`（`run_step`）与延时截图 | 源码链接业务 crate 并复用业务 `target/`；支持 `noDefaultFeatures` 跳过 CUDA 等重型依赖；需交互式桌面 |
 
 > 仅支持 **Windows**（云端 Linux 容器中的代理会话不可用）；不适用于 WinUI、UWP、MAUI。快照不包含 `Popup` / `ToolTip`、`HwndHost`、WebView 等原生内容，也不能证明性能；交互仅覆盖可由代码确定性驱动的动作（默认主题悬停/按下触发器、拖拽手势不在范围内，详见 [references/steps.md](references/steps.md#限制)）。
 
@@ -251,8 +251,9 @@ Codex 不装插件时也可以执行 `codex mcp add agent-render -- pwsh -NoProf
 
 除了静态页面截图，Agent Render 还可以在离屏进程里按步骤驱动控件状态与 Storyboard 动画，并把取出的帧直接合成循环 GIF，方便代理和开发者验收展开/折叠、状态切换与动效细节：
 
-1. **离屏驱动交互与动画抽帧**（WPF 支持）：
-   - 通过 `steps` 依次执行 `set`（改属性）、`setData`（改 ViewModel）、`invoke`（UI 自动化点击/切换）、`command`、`state`（VisualState）、`focus`、`animate`（Storyboard / EventTrigger 动画取帧）与 `custom`（自定义工厂步骤）。
+1. **离屏驱动交互与动画抽帧**（WPF 完整支持；Rust GPUI 支持 `animate` 实时录帧、`custom` 与延时截图）：
+   - WPF 通过 `steps` 依次执行 `set`（改属性）、`setData`（改 ViewModel）、`invoke`（UI 自动化点击/切换）、`command`、`state`（VisualState）、`focus`、`animate`（Storyboard / EventTrigger 动画取帧）与 `custom`（自定义工厂步骤）。
+   - Rust GPUI 支持 `animate: { atMs }` 实时按时刻/fps 录帧、`custom`（调用 `view_factory.rs` 中的 `pub fn run_step` 驱动状态或启动动效）以及无动作延时截图，产物直接兼容 `steps-overview.png` 与 `export-gif.ps1` / `export_gif`。
    - `animate.atMs` 支持离散时刻数组（如 `[0, 120, 240, 360]`）或连续采样区间（如 `{ "fromMs": 0, "toMs": 400, "fps": 25 }`，最多 300 帧），每帧带独立截图与 `changedBoundsDip` 变化区域，并自动拼成 `steps-overview.png`。
 2. **一键合成循环 GIF**（需要 FFmpeg 5.1+）：
    - 代理可直接调用 MCP 工具 `export_gif`，或在命令行运行 `scripts/export-gif.ps1`。
