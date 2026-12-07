@@ -168,18 +168,10 @@ fn main() {
 
     $factoryExpr = if ($useCustomFactoryFile) { 'view_factory::create' } else { $ViewFactory }
     $modLine = if ($useCustomFactoryFile) { "mod view_factory;`n`n" } else { '' }
-    $runCall = if ($AssetsFactory -and $hasStepHandler) {
-        "agent_render_gpui::run_with_assets_and_steps($AssetsFactory, $factoryExpr, view_factory::run_step)"
-    }
-    elseif ($AssetsFactory) {
-        "agent_render_gpui::run_with_assets($AssetsFactory, $factoryExpr)"
-    }
-    elseif ($hasStepHandler) {
-        "agent_render_gpui::run_with_steps($factoryExpr, view_factory::run_step)"
-    }
-    else {
-        "agent_render_gpui::run($factoryExpr)"
-    }
+    $chain = "agent_render_gpui::Host::new($factoryExpr)"
+    if ($AssetsFactory) { $chain += ".with_assets($AssetsFactory)" }
+    if ($hasStepHandler) { $chain += '.with_steps(view_factory::run_step)' }
+    $runCall = "$chain.run()"
     $mainRs = @"
 ${modLine}fn main() {
     $runCall;
