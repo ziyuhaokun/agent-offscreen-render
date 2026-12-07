@@ -1,4 +1,4 @@
-#requires -Version 7.0
+﻿#requires -Version 7.0
 # Stop hook（Claude Code 插件自动启用；Codex 可按 templates/codex-hooks.json 配置）：
 # 代理结束本轮前，若改动了 wpf-render.json 中 watch 覆盖的文件，先构建再渲染受影响的视图；
 # 有渲染失败或绑定问题时输出 {"decision":"block","reason":...}，让代理继续修复。
@@ -17,12 +17,12 @@ if ($null -eq $hookInput) { $hookInput = @{} }
 if (-not $IsWindows) { Exit-Quietly }
 $cwd = if ($hookInput.cwd) { $hookInput.cwd } else { (Get-Location).Path }
 
-# 从会话工作目录向上查找 agent-render.json，兼容旧的 wpf-render.json。
-$dir = $cwd
-while ($dir -and -not (Test-Path -LiteralPath (Join-Path $dir 'agent-render.json')) -and -not (Test-Path -LiteralPath (Join-Path $dir 'wpf-render.json'))) { $dir = Split-Path -Parent $dir }
-if (-not $dir) { Exit-Quietly }
-$configPath = if (Test-Path -LiteralPath (Join-Path $dir 'agent-render.json')) { Join-Path $dir 'agent-render.json' } else { Join-Path $dir 'wpf-render.json' }
-$config = try { Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json -AsHashtable } catch { $null }
+# 从会话工作目录向上查找 agent-render.json（兼容旧 wpf-render.json），查找规则统一走 Preset.ps1。
+. (Join-Path $PSScriptRoot '..\scripts\Preset.ps1')
+$configPath = Find-WpfRenderConfig $cwd
+if (-not $configPath) { Exit-Quietly }
+$dir = Split-Path -Parent $configPath
+$config = try { Read-WpfRenderConfigFile $configPath } catch { $null }
 if (-not $config -or $config.verifyOnStop -ne $true -or -not $config.views) { Exit-Quietly }
 
 # hook 会执行仓库配置的 build 命令并运行业务程序集：未经用户授权（或授权后配置被修改）时不执行，

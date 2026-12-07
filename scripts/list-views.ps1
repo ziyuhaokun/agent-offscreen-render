@@ -25,9 +25,7 @@ foreach ($name in @($viewTable.Keys | Sort-Object)) {
     }
     # xaml 的相对路径解析为相对配置文件所在目录（pack URI 等保持原样），与渲染时一致；viewType 是类型名，不解析。
     if ($view.xaml -is [string]) {
-        $view.xaml = if ([IO.Path]::IsPathRooted($view.xaml) -or $view.xaml -like '*;component/*' -or $view.xaml -match '^(pack|avares|file|https?)://') {
-            $view.xaml
-        } else { [IO.Path]::GetFullPath((Join-Path $configDir $view.xaml)) }
+        $view.xaml = Resolve-PresetRelativePath $view.xaml $configDir
     }
     $views += $view
 }

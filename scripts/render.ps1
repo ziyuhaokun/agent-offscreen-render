@@ -98,32 +98,8 @@ if ($Preset -or $Config -or $Build) {
     $presetFile = Read-WpfRenderConfigFile $Config
     $settings = Merge-WpfRenderPreset $presetFile $Preset
 
-    # 相对路径相对于配置文件所在目录；pack URI（/Asm;component/...）、其他 URI 与绝对路径保持原样。
-    $resolve = { param($value) if ([IO.Path]::IsPathRooted($value) -or $value -like '*;component/*' -or $value -match '^(pack|avares|file|https?)://') { $value } else { [IO.Path]::GetFullPath((Join-Path $configDir $value)) } }
-    $mapping = [ordered]@{
-        stack = 'Stack', $false; assemblyPaths = 'AssemblyPath', $true; viewType = 'ViewType', $false; xaml = 'Xaml', $true; dataContextType = 'DataContextType', $false
-        dataContextFactory = 'DataContextFactory', $false; factoryFile = 'FactoryFile', $true; resourceDictionaries = 'ResourceDictionary', $true
-        cargoManifest = 'CargoManifest', $true; package = 'Package', $false; viewFactory = 'ViewFactory', $false; assetsFactory = 'AssetsFactory', $false; features = 'Features', $false; noDefaultFeatures = 'NoDefaultFeatures', $false
-        targetFramework = 'TargetFramework', $false; platform = 'Platform', $false; themes = 'Theme', $false; sizes = 'Size', $false; dpis = 'Dpi', $false
-        width = 'Width', $false; height = 'Height', $false; background = 'Background', $false; windowHost = 'WindowHost', $false; element = 'Element', $false
-        steps = 'Steps', $false; continueOnError = 'ContinueOnError', $false; animations = 'Animations', $false
-    }
-    # 显式参数覆盖预设：互斥的一组参数中显式传了任一个，预设里同组的键都不再生效（互斥表在 Preset.ps1）。
-    $overridden = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-    foreach ($name in $PSBoundParameters.Keys) {
-        $null = $overridden.Add($name)
-        foreach ($other in $script:ExplicitParameterOverrides[$name]) { $null = $overridden.Add($other) }
-    }
-    foreach ($key in $mapping.Keys) {
-        $parameter, $isPath = $mapping[$key]
-        if (-not $settings.ContainsKey($key) -or $overridden.Contains($parameter)) { continue }
-        $value = $settings[$key]
-        if ($isPath) { $value = @($value | ForEach-Object { & $resolve $_ }); if ($parameter -in 'Xaml', 'FactoryFile', 'CargoManifest') { $value = $value[0] } }
-        if ($parameter -in 'WindowHost', 'ContinueOnError', 'NoDefaultFeatures') { $value = [switch][bool]$value }
-        # 预设中的步骤是 JSON 数组，转回字符串交给 -Steps。
-        if ($parameter -eq 'Steps') { $value = ConvertTo-Json -InputObject @($value) -Depth 12 -Compress }
-        Set-Variable -Name $parameter -Value $value
-    }
+    $resolvedPreset = Resolve-WpfRenderPresetParameters -Settings $settings -ConfigDir $configDir -ExplicitParameters @($PSBoundParameters.Keys)
+    foreach ($entry in $resolvedPreset.GetEnumerator()) { Set-Variable -Name $entry.Key -Value $entry.Value }
 
     if ($Build) {
         # build 为参数数组（不经过 shell），如 ["dotnet", "build", "src/MyApp/MyApp.csproj", "-c", "Debug"]。
