@@ -16,36 +16,94 @@ function Get-AgentRenderStackProfile([string]$Stack) {
         'wpf' {
             return [pscustomobject]@{
                 Stack = 'wpf'; DisplayName = 'WPF'; HostDir = 'wpf'; BuildSystem = 'dotnet'
+                RequiresWindows = $true
                 SupportsXaml = $true; SupportsResourceDictionary = $true; SupportsPackDictionary = $true
                 SupportsWindowHost = $true; SupportsSteps = $true; SupportsDarkTheme = $true; SupportsBindingTrace = $true
+                DefaultMatrixThemes = @('light', 'dark')
+                SupportedStepActions = @('set', 'setData', 'invoke', 'command', 'state', 'focus', 'animate', 'custom')
+                SupportsWaitFor = $true; AnimateMode = 'storyboard'
+                DefaultFactoryFile = 'ViewFactory.cs'; CustomStepSymbolPattern = 'RunStepAsync'
+                CustomStepSignatureHint = 'RunStepAsync(FrameworkElement view, string action, IReadOnlyDictionary<string, string> args)'
             }
         }
         'avalonia' {
             return [pscustomobject]@{
                 Stack = 'avalonia'; DisplayName = 'Avalonia'; HostDir = 'avalonia'; BuildSystem = 'dotnet'
+                RequiresWindows = $false
                 # 资源字典走 avares:// 或文件路径；WPF 的 pack:// 由脚本层直接拒绝。
                 SupportsXaml = $true; SupportsResourceDictionary = $true; SupportsPackDictionary = $false
                 SupportsWindowHost = $false; SupportsSteps = $false; SupportsDarkTheme = $true; SupportsBindingTrace = $true
+                DefaultMatrixThemes = @('light', 'dark')
+                SupportedStepActions = @(); SupportsWaitFor = $false; AnimateMode = $null
+                DefaultFactoryFile = 'ViewFactory.cs'; CustomStepSymbolPattern = $null; CustomStepSignatureHint = $null
             }
         }
         'winforms' {
             return [pscustomobject]@{
                 Stack = 'winforms'; DisplayName = 'WinForms'; HostDir = 'winforms'; BuildSystem = 'dotnet'
+                RequiresWindows = $true
                 # WinForms 没有松散 XAML / 资源字典 / 通用主题切换，windowHost 与交互步骤也不支持。
                 SupportsXaml = $false; SupportsResourceDictionary = $false; SupportsPackDictionary = $false
                 SupportsWindowHost = $false; SupportsSteps = $false; SupportsDarkTheme = $false; SupportsBindingTrace = $true
+                DefaultMatrixThemes = @('light')
+                SupportedStepActions = @(); SupportsWaitFor = $false; AnimateMode = $null
+                DefaultFactoryFile = 'ViewFactory.cs'; CustomStepSymbolPattern = $null; CustomStepSignatureHint = $null
             }
         }
         'gpui' {
             return [pscustomobject]@{
                 Stack = 'gpui'; DisplayName = 'GPUI (Rust)'; HostDir = 'gpui'; BuildSystem = 'cargo'
+                RequiresWindows = $true
                 # GPUI 为 Rust 编译期强类型 UI：无 XAML / 资源字典 / 运行时绑定跟踪；通过屏外 PopUp 窗口截图，支持 animate 实时录帧、custom 步骤与延时截图。
                 SupportsXaml = $false; SupportsResourceDictionary = $false; SupportsPackDictionary = $false
                 SupportsWindowHost = $false; SupportsSteps = $true; SupportsDarkTheme = $true; SupportsBindingTrace = $false
+                DefaultMatrixThemes = @('light', 'dark')
+                SupportedStepActions = @('animate', 'custom'); SupportsWaitFor = $false; AnimateMode = 'realtime'
+                DefaultFactoryFile = 'view_factory.rs'; CustomStepSymbolPattern = '\bfn\s+run_step\b'
+                CustomStepSignatureHint = 'pub fn run_step(root: &Entity<V>, action: &str, args: &HashMap<String, String>, window: &mut Window, cx: &mut App) -> Result<(), String>'
             }
         }
         default { throw "未知技术栈：$Stack（可选 $($script:AgentRenderStacks -join ' / ')）" }
     }
+}
+
+# 统一的生成/渲染前置能力门禁与资源字典路径归一：render.ps1 与 new-agent-harness.ps1 共用同一份校验。
+function Assert-AgentRenderStackInputs {
+    param(
+        [Parameter(Mandatory)]$Profile,
+        [string]$ViewType,
+        [string]$Xaml,
+        [string]$DataContextType,
+        [string]$DataContextFactory,
+        [string[]]$ResourceDictionary = @(),
+        [string]$TargetFramework
+    )
+    if (-not $IsWindows -and $Profile.RequiresWindows) {
+        throw "$($Profile.DisplayName) 渲染需要 Windows。"
+    }
+    if ($Profile.Stack -eq 'avalonia' -and $TargetFramework -and $TargetFramework -like 'net*-windows*') {
+        throw 'Avalonia 宿主使用不带 -windows 的 TFM，例如 net8.0。'
+    }
+    if (-not $Profile.SupportsPackDictionary -and @($ResourceDictionary | Where-Object { $_ -match '^pack:' }).Count -gt 0) {
+        throw "$($Profile.DisplayName) 不支持 WPF pack:// 资源字典，请改用 avares:// 或文件路径。"
+    }
+    if (-not $Profile.SupportsXaml -and $Xaml) {
+        throw "$($Profile.DisplayName) 宿主不支持松散 XAML：请用 -ViewType 指定视图类型。"
+    }
+    if (-not $Profile.SupportsResourceDictionary -and @($ResourceDictionary).Count -gt 0) {
+        throw "$($Profile.DisplayName) 宿主不支持资源字典，请去掉 -ResourceDictionary。"
+    }
+    if ($ViewType -and $Xaml) { throw '-ViewType 与 -Xaml 只能二选一。' }
+    if ($DataContextType -and $DataContextFactory) { throw '-DataContextType 与 -DataContextFactory 只能二选一。' }
+    if (($DataContextType -or $DataContextFactory) -and -not ($ViewType -or $Xaml)) {
+        throw '-DataContextType / -DataContextFactory 需要配合 -ViewType 或 -Xaml。'
+    }
+    # 资源字典：pack URI（/Asm;component/...）与绝对路径保持原样；存在的相对路径按当前位置解析（{theme} 按 light 检查）。
+    @($ResourceDictionary | ForEach-Object {
+            if ([IO.Path]::IsPathRooted($_) -or $_ -like '*;component/*' -or $_ -match '^(pack|avares|file|https?)://' -or
+                -not (Test-Path -LiteralPath $_.Replace('{theme}', 'light'))) { $_ }
+            else { $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($_) }
+        })
 }
 # 每个主版本钉一个已验证的包版本；未列出的主版本明确拒绝。
 # 12 已用 12.0.1 / 12.1.0 / 12.1.4 的真实业务视图验证，宿主源码同时兼容 11 / 12。

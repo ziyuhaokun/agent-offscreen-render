@@ -54,11 +54,13 @@ param(
     [string]$CacheRoot = (Join-Path ([IO.Path]::GetTempPath()) 'agent-render-cache'),
     # 忽略缓存，生成一次性宿主（位于 %TEMP%\agent-render-<GUID>）。
     [switch]$NoCache,
+    # 矩阵渲染未显式指定主题时，按自动推断出的技术栈能力表选择默认主题组合（如 WinForms 仅 light，其余 light + dark）。
+    [switch]$UseStackDefaultThemes,
     # 超过该天数未使用的缓存宿主与渲染结果会被清理。
     [ValidateRange(1, 365)][int]$RetentionDays = 7
 )
 $ErrorActionPreference = 'Stop'
-if (-not $IsWindows) { throw 'agent-render 的 WPF / WinForms 宿主需要 Windows。' }
+if (-not $IsWindows) { throw 'agent-render 当前需要 Windows。' }
 # 相对路径按 PowerShell 当前位置解析：.NET 文件 API 使用进程工作目录，Set-Location 不会改变它。
 $CacheRoot = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($CacheRoot)
 
@@ -138,28 +140,20 @@ if ($Preset -or $Config -or $Build) {
     }
 }
 
-if ($ViewType -and $Xaml) { throw '-ViewType 与 -Xaml 只能二选一。' }
-if ($DataContextType -and $DataContextFactory) { throw '-DataContextType 与 -DataContextFactory 只能二选一。' }
-if (($DataContextType -or $DataContextFactory) -and -not ($ViewType -or $Xaml)) { throw '-DataContextType / -DataContextFactory 需要配合 -ViewType 或 -Xaml。' }
 if ($Xaml) { $Xaml = (Resolve-Path -LiteralPath $Xaml).ProviderPath }
 if ($FactoryFile) { $FactoryFile = (Resolve-Path -LiteralPath $FactoryFile).ProviderPath }
 if ($CargoManifest) { $CargoManifest = (Resolve-Path -LiteralPath $CargoManifest).ProviderPath }
 $assemblies = @($AssemblyPath | ForEach-Object { (Resolve-Path -LiteralPath $_).ProviderPath })
 . (Join-Path $PSScriptRoot 'Stack.ps1')
 $Stack = Get-AgentRenderStack $assemblies $Stack $CargoManifest
-# 能力门禁统一读能力表（Stack.ps1）：宿主还不支持的东西在生成工程前就拒绝，不浪费一次构建。
+# 能力门禁与资源字典路径归一统一走 Stack.ps1，与 new-agent-harness.ps1 同源。
 $profile = Get-AgentRenderStackProfile $Stack
-if (-not $profile.SupportsPackDictionary -and @($ResourceDictionary | Where-Object { $_ -match '^pack:' }).Count -gt 0) {
-    throw "$($profile.DisplayName) 不支持 WPF pack:// 资源字典，请改用 avares:// 或文件路径。"
+$ResourceDictionary = @(Assert-AgentRenderStackInputs -Profile $profile -ViewType $ViewType -Xaml $Xaml `
+    -DataContextType $DataContextType -DataContextFactory $DataContextFactory `
+    -ResourceDictionary $ResourceDictionary -TargetFramework $TargetFramework)
+if ($UseStackDefaultThemes -and -not $PSBoundParameters.ContainsKey('Theme')) {
+    $Theme = @($profile.DefaultMatrixThemes)
 }
-if (-not $profile.SupportsXaml -and $Xaml) { throw "$($profile.DisplayName) 宿主不支持松散 XAML：请用 -ViewType 指定视图类型。" }
-if (-not $profile.SupportsResourceDictionary -and @($ResourceDictionary).Count -gt 0) { throw "$($profile.DisplayName) 宿主不支持资源字典，请去掉 -ResourceDictionary。" }
-# 资源字典：pack URI 与绝对路径保持原样；存在的相对路径按当前位置解析（{theme} 按 light 检查）。
-$ResourceDictionary = @($ResourceDictionary | ForEach-Object {
-        if ([IO.Path]::IsPathRooted($_) -or $_ -like '*;component/*' -or $_ -match '^(pack|avares|file|https?)://' -or
-            -not (Test-Path -LiteralPath $_.Replace('{theme}', 'light'))) { $_ }
-        else { $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($_) }
-    })
 
 $generator = Join-Path $PSScriptRoot 'new-agent-harness.ps1'
 $renderer = Join-Path $PSScriptRoot 'invoke-agent-render.ps1'

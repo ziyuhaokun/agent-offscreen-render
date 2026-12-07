@@ -33,7 +33,7 @@ public sealed class RenderTools(ScriptRunner runner)
         [Description("agent-render.json（兼容旧 wpf-render.json）中的视图名；其余参数省略时取预设值，显式传入时覆盖")] string? preset = null,
         [Description("渲染前在配置目录执行预设的 build 命令（修改了业务代码时使用）")] bool build = false,
         [Description("业务程序集（.dll / .NET Framework .exe）绝对路径；TFM 与技术栈自动推断")] string[]? assemblyPaths = null,
-        [Description("技术栈：wpf / avalonia / winforms / gpui；省略时按程序集引用或 cargoManifest 自动推断；winforms / gpui 不支持 windowHost 与 steps")] string? stack = null,
+        [Description("技术栈：wpf / avalonia / winforms / gpui；省略时按程序集引用或 cargoManifest 自动推断；avalonia / winforms 不支持 windowHost 与 steps；gpui 支持 animate / custom / waitMs 步骤")] string? stack = null,
         [Description("视图类型全名，如 MyUi.Views.OrderView；需无参构造。与 xaml 二选一")] string? viewType = null,
         [Description("松散 XAML 文件路径（无 x:Class / 事件），与 viewType 二选一")] string? xaml = null,
         [Description("DataContext 类型全名，需无参构造")] string? dataContextType = null,
@@ -145,7 +145,7 @@ public sealed class RenderTools(ScriptRunner runner)
     [Description("一次渲染多个主题 × 尺寸 × DPI 组合（需要 Windows），只构建一次。返回 matrix JSON（每个组合的状态、绑定与布局问题、截图路径）和拼好的总览图。")]
     public async Task<CallToolResult> RenderMatrix(
         [Description("业务程序集绝对路径")] string[]? assemblyPaths = null,
-        [Description("技术栈：wpf / avalonia / winforms / gpui；省略时按程序集引用或 cargoManifest 自动推断；winforms / gpui 不支持 windowHost 与 steps")] string? stack = null,
+        [Description("技术栈：wpf / avalonia / winforms / gpui；省略时按程序集引用或 cargoManifest 自动推断；默认主题组合按推断后的技术栈能力自动选择")] string? stack = null,
         [Description("视图类型全名，与 xaml 二选一")] string? viewType = null,
         [Description("松散 XAML 文件路径")] string? xaml = null,
         [Description("DataContext 类型全名")] string? dataContextType = null,
@@ -170,10 +170,15 @@ public sealed class RenderTools(ScriptRunner runner)
         if ((RelativePathError(("xaml", xaml), ("cargoManifest", cargoManifest)) ?? RelativePathError("assemblyPaths", assemblyPaths)) is { } pathError) return Error(pathError);
         var arguments = ViewArguments(assemblyPaths, stack, viewType, xaml, dataContextType, resourceDictionaries, targetFramework, platform,
             cargoManifest, package, viewFactory, assetsFactory, features, noDefaultFeatures);
-        arguments["Theme"] = themes is { Length: > 0 }
-            ? themes
-            // 默认与宿主能力对齐：WinForms 只有 light，带 dark 会让矩阵必定半失败（汇总 exit 1，代理会去修不存在的 bug）。
-            : stack == "winforms" ? new[] { "light" } : new[] { "light", "dark" };
+        if (themes is { Length: > 0 })
+        {
+            arguments["Theme"] = themes;
+        }
+        else
+        {
+            // 交给 render.ps1 在自动推断技术栈后从 Stack.ps1 能力表取默认主题（避免自动识别 WinForms 时误传 dark）。
+            arguments["UseStackDefaultThemes"] = true;
+        }
         arguments["Size"] = sizes is { Length: > 0 } ? sizes : null;
         arguments["Dpi"] = dpis is { Length: > 0 } ? dpis : new[] { 96 };
         arguments["Background"] = background;

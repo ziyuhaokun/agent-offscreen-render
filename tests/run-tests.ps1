@@ -1,4 +1,4 @@
-#requires -Version 7.0
+﻿#requires -Version 7.0
 # 端到端回归测试：构建 fixtures 中的样例程序集，逐个生成宿主并渲染，断言退出码、summary 与 manifest。
 # 也可用作环境自检：-Quick 只跑内置样例与一个松散 XAML，确认本机 SDK / 运行时可用。
 [CmdletBinding()]
@@ -758,9 +758,10 @@ function Test-StackProfile($case) {
     . (Join-Path $root 'scripts\Stack.ps1')
 
     $expected = @{
-        wpf = @{ DisplayName = 'WPF'; HostDir = 'wpf'; Xaml = $true; Dictionary = $true; Pack = $true; WindowHost = $true; Steps = $true; Dark = $true }
-        avalonia = @{ DisplayName = 'Avalonia'; HostDir = 'avalonia'; Xaml = $true; Dictionary = $true; Pack = $false; WindowHost = $false; Steps = $false; Dark = $true }
-        winforms = @{ DisplayName = 'WinForms'; HostDir = 'winforms'; Xaml = $false; Dictionary = $false; Pack = $false; WindowHost = $false; Steps = $false; Dark = $false }
+        wpf = @{ DisplayName = 'WPF'; HostDir = 'wpf'; Xaml = $true; Dictionary = $true; Pack = $true; WindowHost = $true; Steps = $true; Dark = $true; MatrixThemes = 'light,dark'; AnimateMode = 'storyboard' }
+        avalonia = @{ DisplayName = 'Avalonia'; HostDir = 'avalonia'; Xaml = $true; Dictionary = $true; Pack = $false; WindowHost = $false; Steps = $false; Dark = $true; MatrixThemes = 'light,dark'; AnimateMode = '' }
+        winforms = @{ DisplayName = 'WinForms'; HostDir = 'winforms'; Xaml = $false; Dictionary = $false; Pack = $false; WindowHost = $false; Steps = $false; Dark = $false; MatrixThemes = 'light'; AnimateMode = '' }
+        gpui = @{ DisplayName = 'GPUI (Rust)'; HostDir = 'gpui'; Xaml = $false; Dictionary = $false; Pack = $false; WindowHost = $false; Steps = $true; Dark = $true; MatrixThemes = 'light,dark'; AnimateMode = 'realtime' }
     }
     foreach ($name in $expected.Keys) {
         $profile = Get-AgentRenderStackProfile $name
@@ -770,6 +771,7 @@ function Test-StackProfile($case) {
             Xaml = @($profile.SupportsXaml, $want.Xaml); 资源字典 = @($profile.SupportsResourceDictionary, $want.Dictionary)
             pack字典 = @($profile.SupportsPackDictionary, $want.Pack); windowHost = @($profile.SupportsWindowHost, $want.WindowHost)
             交互步骤 = @($profile.SupportsSteps, $want.Steps); 暗色主题 = @($profile.SupportsDarkTheme, $want.Dark)
+            默认矩阵主题 = @(($profile.DefaultMatrixThemes -join ','), $want.MatrixThemes); 动画模式 = @("$($profile.AnimateMode)", $want.AnimateMode)
         }
         foreach ($key in $checks.Keys) {
             $actual, $wanted = $checks[$key]

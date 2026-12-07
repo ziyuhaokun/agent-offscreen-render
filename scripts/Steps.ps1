@@ -79,33 +79,19 @@ function Expand-AnimateAtMs($AtMs, [string]$Where) {
 
 function ConvertTo-HarnessSteps([string]$Steps, [string]$FactoryFile, [string]$Stack = 'wpf') {
     $list = Read-StepsInput $Steps
-    # custom 步骤由业务 ViewFactory.RunStepAsync 承接（运行时反射查找，未实现不影响编译）。
-    # 错误左移：在生成宿主之前就检查工厂是否实现了它，省得用户等完整构建完才在执行时发现。
-    # 判定与运行时反射同一约定、同一来源（同一份工厂文件）：内容含 RunStepAsync 即视为已实现。
+    if (-not (Get-Command Get-AgentRenderStackProfile -ErrorAction SilentlyContinue)) { . (Join-Path $PSScriptRoot 'Stack.ps1') }
+    $stepProfile = Get-AgentRenderStackProfile $Stack
+    # custom 步骤由业务工厂实现（WPF 反射 RunStepAsync / GPUI 绑定 fn run_step），规则统一从 Stack.ps1 能力表读取。
     if ($list | Where-Object { $_.custom }) {
-        # 是否支持交互步骤读能力表（Stack.ps1）：WinForms / Avalonia 都明确拒绝，不要在 WPF 专用提示上把人引向死路。
-        if (-not (Get-Command Get-AgentRenderStackProfile -ErrorAction SilentlyContinue)) { . (Join-Path $PSScriptRoot 'Stack.ps1') }
-        $stepProfile = Get-AgentRenderStackProfile $Stack
-        if (-not $stepProfile.SupportsSteps) {
+        if (-not $stepProfile.SupportsSteps -or -not $stepProfile.CustomStepSymbolPattern) {
             throw "$($stepProfile.DisplayName) 宿主不支持交互步骤：custom 步骤（以及任何 steps）仅在支持交互步骤的宿主上可用，请去掉 -Steps。"
         }
-        if ($Stack -eq 'gpui') {
-            $factorySource = if ($FactoryFile) { $FactoryFile } else { Join-Path $PSScriptRoot '..\assets\gpui\view_factory.rs' }
-            if (-not (Test-Path -LiteralPath $factorySource)) { throw "找不到工厂文件：$factorySource" }
-            $factoryText = Get-Content -LiteralPath $factorySource -Raw
-            if ($factoryText -notmatch '\bfn\s+run_step\b') {
-                throw "步骤里有 custom，但 GPUI 工厂$(if ($FactoryFile) { " $FactoryFile" } else { '（默认 view_factory.rs）' })没有实现 run_step。" +
-                    "请在工厂中实现 pub fn run_step(root: &Entity<V>, action: &str, args: &HashMap<String, String>, window: &mut Window, cx: &mut App) -> Result<(), String>，或去掉 custom 步骤。"
-            }
-        }
-        else {
-            $factorySource = if ($FactoryFile) { $FactoryFile } else { Join-Path $PSScriptRoot "..\assets\$Stack\ViewFactory.cs" }
-            if (-not (Test-Path -LiteralPath $factorySource)) { throw "找不到工厂文件：$factorySource" }
-            $factoryText = Get-Content -LiteralPath $factorySource -Raw
-            if ($factoryText -notmatch 'RunStepAsync') {
-                throw "步骤里有 custom，但工厂$(if ($FactoryFile) { " $FactoryFile" } else { '（默认 ViewFactory.cs）' })没有实现 RunStepAsync。" +
-                    "请在工厂中实现 RunStepAsync(FrameworkElement view, string action, IReadOnlyDictionary<string, string> args)，或去掉 custom 步骤。"
-            }
+        $factorySource = if ($FactoryFile) { $FactoryFile } else { Join-Path $PSScriptRoot "..\assets\$($stepProfile.HostDir)\$($stepProfile.DefaultFactoryFile)" }
+        if (-not (Test-Path -LiteralPath $factorySource)) { throw "找不到工厂文件：$factorySource" }
+        $factoryText = Get-Content -LiteralPath $factorySource -Raw
+        if ($factoryText -notmatch $stepProfile.CustomStepSymbolPattern) {
+            throw "步骤里有 custom，但 $($stepProfile.DisplayName) 工厂$(if ($FactoryFile) { " $FactoryFile" } else { "（默认 $($stepProfile.DefaultFactoryFile)）" })未实现所需处理器。" +
+                "请在工厂中实现 $($stepProfile.CustomStepSignatureHint)，或去掉 custom 步骤。"
         }
     }
     $index = 0
@@ -122,8 +108,8 @@ function ConvertTo-HarnessSteps([string]$Steps, [string]$FactoryFile, [string]$S
         if ($step.name) { $out.name = [string]$step.name }
         if ($actions.Count -eq 1) {
             $action = $actions[0]
-            if ($Stack -eq 'gpui' -and $action -notin 'animate', 'custom') {
-                throw "${where}的 $action 动作仅 WPF 宿主支持；GPUI 宿主支持 animate（按时刻/fps 实时录帧）、custom（调用 view_factory::run_step）以及无动作的延时截图步骤（waitMs）。"
+            if ($stepProfile.SupportsSteps -and $action -notin $stepProfile.SupportedStepActions) {
+                throw "${where}的 $action 动作不被 $($stepProfile.DisplayName) 宿主支持（支持：$($stepProfile.SupportedStepActions -join ' / ') 及无动作延时截图步骤）。"
             }
             $out.action = $action
             $p = $step[$action]
@@ -156,12 +142,12 @@ function ConvertTo-HarnessSteps([string]$Steps, [string]$FactoryFile, [string]$S
             foreach ($key in $need) { if (-not $p.ContainsKey($key)) { throw "${where}的 $action 缺少 $key。" } }
             if ($action -eq 'command' -and -not ($p.ContainsKey('element') -xor $p.ContainsKey('path'))) { throw "${where}的 command 需要 element 或 path 之一。" }
             if ($action -eq 'animate') {
-                if ($Stack -eq 'gpui') {
+                if ($stepProfile.AnimateMode -eq 'realtime') {
                     if ($p.ContainsKey('storyboard') -or $p.ContainsKey('trigger') -or $p.ContainsKey('element')) {
-                        throw "${where}的 animate 在 GPUI 宿主上只需传入 atMs（毫秒数组或 { fromMs, toMs, fps | stepMs }），不支持 storyboard / trigger / element。"
+                        throw "${where}的 animate 在 $($stepProfile.DisplayName) 宿主上只需传入 atMs（毫秒数组或 { fromMs, toMs, fps | stepMs }），不支持 storyboard / trigger / element。"
                     }
                     if (-not $p.ContainsKey('atMs')) {
-                        throw "${where}的 animate 在 GPUI 宿主上需要 atMs（毫秒数组或 { fromMs, toMs, fps | stepMs }）。"
+                        throw "${where}的 animate 在 $($stepProfile.DisplayName) 宿主上需要 atMs（毫秒数组或 { fromMs, toMs, fps | stepMs }）。"
                     }
                 }
                 elseif (-not ($p.ContainsKey('storyboard') -xor $p.ContainsKey('trigger'))) {
@@ -187,7 +173,9 @@ function ConvertTo-HarnessSteps([string]$Steps, [string]$FactoryFile, [string]$S
         }
         foreach ($key in 'waitMs', 'timeoutMs') { if ($step.ContainsKey($key)) { $out[$key] = [int]$step[$key] } }
         if ($step.ContainsKey('waitFor')) {
-            if ($Stack -eq 'gpui') { throw "${where}的 waitFor 仅 WPF 宿主支持；GPUI 宿主请使用 waitMs 或 custom 步骤。" }
+            if ($stepProfile.SupportsSteps -and -not $stepProfile.SupportsWaitFor) {
+                throw "${where}的 waitFor 不被 $($stepProfile.DisplayName) 宿主支持；请使用 waitMs 或 custom 步骤。"
+            }
             $out.waitFor = [string]$step.waitFor
         }
         if ($step.ContainsKey('capture')) { $out.capture = [bool]$step.capture }

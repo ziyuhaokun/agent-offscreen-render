@@ -159,9 +159,11 @@ fn main() {
     $useCustomFactoryFile = [bool]$FactoryFile -or (-not $ViewFactory)
     $hasStepHandler = $false
     if ($useCustomFactoryFile) {
-        $srcFactory = if ($FactoryFile) { $FactoryFile } else { Join-Path $PSScriptRoot '..\assets\gpui\view_factory.rs' }
+        if (-not (Get-Command Get-AgentRenderStackProfile -ErrorAction SilentlyContinue)) { . (Join-Path $PSScriptRoot 'Stack.ps1') }
+        $gpuiProfile = Get-AgentRenderStackProfile 'gpui'
+        $srcFactory = if ($FactoryFile) { $FactoryFile } else { Join-Path $PSScriptRoot "..\assets\$($gpuiProfile.HostDir)\$($gpuiProfile.DefaultFactoryFile)" }
         Copy-Item -LiteralPath $srcFactory -Destination (Join-Path $WorkDir 'src\view_factory.rs') -Force
-        $hasStepHandler = (Get-Content -LiteralPath $srcFactory -Raw) -match '\bfn\s+run_step\b'
+        $hasStepHandler = $gpuiProfile.CustomStepSymbolPattern -and ((Get-Content -LiteralPath $srcFactory -Raw) -match $gpuiProfile.CustomStepSymbolPattern)
     }
 
     $factoryExpr = if ($useCustomFactoryFile) { 'view_factory::create' } else { $ViewFactory }

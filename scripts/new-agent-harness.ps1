@@ -37,27 +37,17 @@ param(
     [switch]$InferOnly
 )
 $ErrorActionPreference = 'Stop'
-if (-not $IsWindows -and $Stack -in 'wpf', 'winforms', 'gpui') { throw 'WPF / WinForms / GPUI 渲染需要 Windows。' }
-if ($Stack -eq 'avalonia' -and $TargetFramework -and $TargetFramework -like 'net*-windows*') { throw 'Avalonia 宿主使用不带 -windows 的 TFM，例如 net8.0。' }
 # 能力门禁与渲染器同源（Stack.ps1 的能力表）：生成工程前就拒绝，避免生成一个注定失败的宿主。
 if (-not (Get-Command Get-AgentRenderStackProfile -ErrorAction SilentlyContinue)) { . (Join-Path $PSScriptRoot 'Stack.ps1') }
 $profile = Get-AgentRenderStackProfile $Stack
-if (-not $profile.SupportsXaml -and $Xaml) { throw "$($profile.DisplayName) 宿主不支持松散 XAML：请用 -ViewType 指定视图类型。" }
-if (-not $profile.SupportsResourceDictionary -and @($ResourceDictionary).Count -gt 0) { throw "$($profile.DisplayName) 宿主不支持资源字典，请去掉 -ResourceDictionary。" }
-if ($ViewType -and $Xaml) { throw '-ViewType 与 -Xaml 只能二选一。' }
-if ($DataContextType -and $DataContextFactory) { throw '-DataContextType 与 -DataContextFactory 只能二选一。' }
-if (($DataContextType -or $DataContextFactory) -and -not ($ViewType -or $Xaml)) { throw '-DataContextType / -DataContextFactory 需要配合 -ViewType 或 -Xaml。' }
+$ResourceDictionary = @(Assert-AgentRenderStackInputs -Profile $profile -ViewType $ViewType -Xaml $Xaml `
+    -DataContextType $DataContextType -DataContextFactory $DataContextFactory `
+    -ResourceDictionary $ResourceDictionary -TargetFramework $TargetFramework)
 . (Join-Path $PSScriptRoot 'Steps.ps1')
 $normalizedSteps = @(ConvertTo-HarnessSteps $Steps $FactoryFile $Stack) # 先校验（含 custom 步骤的工厂实现检查），写法有误时在生成工程前报错
 # ProviderPath：UNC 路径（\\server\share）的 .Path 带 PowerShell 提供程序前缀，.NET API 无法使用。
 if ($FactoryFile) { $FactoryFile = (Resolve-Path -LiteralPath $FactoryFile).ProviderPath }
 if ($Xaml) { $Xaml = (Resolve-Path -LiteralPath $Xaml).ProviderPath }
-# 资源字典：pack URI（/Asm;component/...）与绝对路径保持原样；存在的相对路径按当前位置解析（{theme} 按 light 检查）。
-$ResourceDictionary = @($ResourceDictionary | ForEach-Object {
-        if ([IO.Path]::IsPathRooted($_) -or $_ -like '*;component/*' -or $_ -match '^(pack|avares|file|https?)://' -or
-            -not (Test-Path -LiteralPath $_.Replace('{theme}', 'light'))) { $_ }
-        else { $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($_) }
-    })
 
 # 通过统一宿主工具链 seam（HostToolchain.ps1）执行推断与工程生成（dotnet / cargo 对等）。
 . (Join-Path $PSScriptRoot 'HostToolchain.ps1')
