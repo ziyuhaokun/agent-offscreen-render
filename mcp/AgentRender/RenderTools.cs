@@ -23,7 +23,7 @@ public sealed class RenderTools(ScriptRunner runner)
 
     // 渲染会构建项目（build: true 时执行预设命令）、运行业务代码并写入文件，不能标为只读，以免客户端据此自动批准。
     [McpServerTool(Name = "render_view", Title = "Render agent view", ReadOnly = false, Destructive = false, OpenWorld = false)]
-    [Description("在独立临时进程中把真实 WPF / Avalonia / WinForms Control 或松散 XAML / AXAML 离屏渲染成 PNG（需要 Windows）。"
+    [Description("在独立临时进程中把真实 WPF / Avalonia / WinForms Control、松散 XAML / AXAML 或 Rust GPUI 视图离屏渲染成 PNG（需要 Windows）。"
         + "返回 JSON 摘要（status、bindingIssues 单行绑定结论、layoutIssues 布局问题、尺寸、outDir）和截图。"
         + "业务项目有 agent-render.json（兼容旧 wpf-render.json）时优先用 config + preset（先用 list_views 查看可用视图），build=true 会先构建业务项目；"
         + "否则传 assemblyPaths + viewType / xaml。都不传时渲染内置样例。同一组程序集第二次起跳过宿主构建。"
@@ -33,13 +33,19 @@ public sealed class RenderTools(ScriptRunner runner)
         [Description("agent-render.json（兼容旧 wpf-render.json）中的视图名；其余参数省略时取预设值，显式传入时覆盖")] string? preset = null,
         [Description("渲染前在配置目录执行预设的 build 命令（修改了业务代码时使用）")] bool build = false,
         [Description("业务程序集（.dll / .NET Framework .exe）绝对路径；TFM 与技术栈自动推断")] string[]? assemblyPaths = null,
-        [Description("技术栈：wpf / avalonia / winforms；省略时按程序集引用自动推断；winforms 不支持 windowHost 与 steps（仍返回截图、绑定与布局检查）")] string? stack = null,
+        [Description("技术栈：wpf / avalonia / winforms / gpui；省略时按程序集引用或 cargoManifest 自动推断；winforms / gpui 不支持 windowHost 与 steps")] string? stack = null,
         [Description("视图类型全名，如 MyUi.Views.OrderView；需无参构造。与 xaml 二选一")] string? viewType = null,
         [Description("松散 XAML 文件路径（无 x:Class / 事件），与 viewType 二选一")] string? xaml = null,
         [Description("DataContext 类型全名，需无参构造")] string? dataContextType = null,
         [Description("创建 DataContext 的无参静态方法 Namespace.Type.Method，与 dataContextType 二选一")] string? dataContextFactory = null,
-        [Description("替换宿主 ViewFactory.cs 的文件（需要构造参数、stub 服务或等待异步就绪时）")] string? factoryFile = null,
+        [Description("替换宿主 ViewFactory.cs（或 GPUI 的 view_factory.rs）的文件")] string? factoryFile = null,
         [Description("按顺序合并的资源字典（pack URI 或绝对路径），{theme} 替换为主题")] string[]? resourceDictionaries = null,
+        [Description("Rust / GPUI 业务的 Cargo.toml 绝对路径或其所在目录")] string? cargoManifest = null,
+        [Description("Rust / GPUI 视图所在的 Cargo package 名称（多 crate workspace 必填）")] string? package = null,
+        [Description("Rust / GPUI 视图工厂函数路径，如 my_crate::preview::dashboard（签名 fn(&str, &mut Window, &mut App) -> AnyView）")] string? viewFactory = null,
+        [Description("可选：Rust / GPUI 的 AssetSource 表达式，如 my_crate::MyAssets")] string? assetsFactory = null,
+        [Description("可选：传递给 Rust / GPUI 业务 crate 的 Cargo features")] string[]? features = null,
+        [Description("可选：链接 Rust / GPUI 业务 crate 时禁用默认 features（default-features = false）")] bool? noDefaultFeatures = null,
         [Description("light 或 dark，默认 light")] string? theme = null,
         [Description("视口宽度（DIP），默认 1280")] int? width = null,
         [Description("视口高度（DIP），默认 800")] int? height = null,
@@ -65,11 +71,12 @@ public sealed class RenderTools(ScriptRunner runner)
         if (!OperatingSystem.IsWindows()) return WindowsOnly();
         if (steps is { ValueKind: not JsonValueKind.Array and not JsonValueKind.Null and not JsonValueKind.Undefined })
             return Error("steps 应为数组，每个元素是一步。");
-        if ((RelativePathError(("config", config), ("xaml", xaml), ("factoryFile", factoryFile)) ?? RelativePathError("assemblyPaths", assemblyPaths)) is { } pathError)
+        if ((RelativePathError(("config", config), ("xaml", xaml), ("factoryFile", factoryFile), ("cargoManifest", cargoManifest)) ?? RelativePathError("assemblyPaths", assemblyPaths)) is { } pathError)
             return Error(pathError);
         if (preset is not null && config is null && runner.StartedInPluginRoot)
             return Error("使用 preset 时需要传 config（agent-render.json（兼容旧 wpf-render.json）的绝对路径或所在目录）：服务器的工作目录是插件目录，无法向上查找业务项目的配置。");
-        var arguments = ViewArguments(assemblyPaths, stack, viewType, xaml, dataContextType, resourceDictionaries, targetFramework, platform);
+        var arguments = ViewArguments(assemblyPaths, stack, viewType, xaml, dataContextType, resourceDictionaries, targetFramework, platform,
+            cargoManifest, package, viewFactory, assetsFactory, features, noDefaultFeatures);
         arguments["Config"] = config;
         arguments["Preset"] = preset;
         arguments["Build"] = build ? true : null;
@@ -138,11 +145,17 @@ public sealed class RenderTools(ScriptRunner runner)
     [Description("一次渲染多个主题 × 尺寸 × DPI 组合（需要 Windows），只构建一次。返回 matrix JSON（每个组合的状态、绑定与布局问题、截图路径）和拼好的总览图。")]
     public async Task<CallToolResult> RenderMatrix(
         [Description("业务程序集绝对路径")] string[]? assemblyPaths = null,
-        [Description("技术栈：wpf / avalonia / winforms；省略时按程序集引用自动推断；winforms 不支持 windowHost 与 steps（仍返回截图、绑定与布局检查）")] string? stack = null,
+        [Description("技术栈：wpf / avalonia / winforms / gpui；省略时按程序集引用或 cargoManifest 自动推断；winforms / gpui 不支持 windowHost 与 steps")] string? stack = null,
         [Description("视图类型全名，与 xaml 二选一")] string? viewType = null,
         [Description("松散 XAML 文件路径")] string? xaml = null,
         [Description("DataContext 类型全名")] string? dataContextType = null,
         [Description("按顺序合并的资源字典，{theme} 替换为主题")] string[]? resourceDictionaries = null,
+        [Description("Rust / GPUI 业务的 Cargo.toml 绝对路径或其所在目录")] string? cargoManifest = null,
+        [Description("Rust / GPUI 视图所在的 Cargo package 名称")] string? package = null,
+        [Description("Rust / GPUI 视图工厂函数路径")] string? viewFactory = null,
+        [Description("可选：Rust / GPUI 的 AssetSource 表达式")] string? assetsFactory = null,
+        [Description("可选：Rust / GPUI 的 Cargo features")] string[]? features = null,
+        [Description("可选：链接 Rust / GPUI 业务 crate 时禁用默认 features")] bool? noDefaultFeatures = null,
         [Description("主题列表，如 [\"light\",\"dark\"]")] string[]? themes = null,
         [Description("视口尺寸列表，如 [\"1280x800\",\"800x600\"]")] string[]? sizes = null,
         [Description("DPI 列表，如 [96,144]")] int[]? dpis = null,
@@ -154,8 +167,9 @@ public sealed class RenderTools(ScriptRunner runner)
         CancellationToken cancellationToken = default)
     {
         if (!OperatingSystem.IsWindows()) return WindowsOnly();
-        if ((RelativePathError(("xaml", xaml)) ?? RelativePathError("assemblyPaths", assemblyPaths)) is { } pathError) return Error(pathError);
-        var arguments = ViewArguments(assemblyPaths, stack, viewType, xaml, dataContextType, resourceDictionaries, targetFramework, platform);
+        if ((RelativePathError(("xaml", xaml), ("cargoManifest", cargoManifest)) ?? RelativePathError("assemblyPaths", assemblyPaths)) is { } pathError) return Error(pathError);
+        var arguments = ViewArguments(assemblyPaths, stack, viewType, xaml, dataContextType, resourceDictionaries, targetFramework, platform,
+            cargoManifest, package, viewFactory, assetsFactory, features, noDefaultFeatures);
         arguments["Theme"] = themes is { Length: > 0 }
             ? themes
             // 默认与宿主能力对齐：WinForms 只有 light，带 dark 会让矩阵必定半失败（汇总 exit 1，代理会去修不存在的 bug）。
@@ -351,7 +365,9 @@ public sealed class RenderTools(ScriptRunner runner)
         RelativePathError((values ?? []).Select(value => (name, (string?)value)).ToArray());
 
     private static Dictionary<string, object?> ViewArguments(string[]? assemblyPaths, string? stack, string? viewType, string? xaml, string? dataContextType,
-        string[]? resourceDictionaries, string? targetFramework, string? platform) => new()
+        string[]? resourceDictionaries, string? targetFramework, string? platform,
+        string? cargoManifest = null, string? package = null, string? viewFactory = null, string? assetsFactory = null,
+        string[]? features = null, bool? noDefaultFeatures = null) => new()
     {
         ["AssemblyPath"] = assemblyPaths is { Length: > 0 } ? assemblyPaths : null,
         ["Stack"] = stack,
@@ -361,6 +377,12 @@ public sealed class RenderTools(ScriptRunner runner)
         ["ResourceDictionary"] = resourceDictionaries is { Length: > 0 } ? resourceDictionaries : null,
         ["TargetFramework"] = targetFramework,
         ["Platform"] = platform,
+        ["CargoManifest"] = cargoManifest,
+        ["Package"] = package,
+        ["ViewFactory"] = viewFactory,
+        ["AssetsFactory"] = assetsFactory,
+        ["Features"] = features is { Length: > 0 } ? features : null,
+        ["NoDefaultFeatures"] = noDefaultFeatures == true ? true : null,
     };
 
     private static string? LastOutput(ScriptRunner.Result result) =>

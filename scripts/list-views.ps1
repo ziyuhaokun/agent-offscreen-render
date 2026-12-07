@@ -1,4 +1,4 @@
-#requires -Version 7.0
+﻿#requires -Version 7.0
 # 列出 wpf-render.json 中的视图（名称、合并 defaults 后的设置），供 MCP 的 list_views 调用。
 # 合并规则来自 Preset.ps1，与 render.ps1 完全一致；输出 JSON 由工具原样转发。
 param(
@@ -17,8 +17,9 @@ foreach ($name in @($viewTable.Keys | Sort-Object)) {
     $merged = Merge-WpfRenderPreset $file $name
     $view = [ordered]@{
         name = $name
-        stack = if ($merged.stack) { $merged.stack } else { 'auto' }
+        stack = if ($merged.stack) { $merged.stack } elseif ($merged.cargoManifest) { 'gpui' } else { 'auto' }
         viewType = $merged.viewType; xaml = $merged.xaml
+        viewFactory = $merged.viewFactory; package = $merged.package
         themes = $merged.themes; sizes = $merged.sizes; dpis = $merged.dpis
         watch = $merged.watch; hasBuild = $null -ne $merged.build
     }

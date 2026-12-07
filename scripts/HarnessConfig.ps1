@@ -1,4 +1,4 @@
-# harness.json 的唯一写入形状。new-agent-harness.ps1 与 render.ps1 的缓存路径都走这里，避免两边各写一遍十一个键。
+﻿# harness.json 的唯一写入形状。new-agent-harness.ps1 与 render.ps1 的缓存路径都走这里，避免两边各写一遍十一个键。
 function Write-HarnessConfig {
     param(
         [Parameter(Mandatory)][string]$Path,
@@ -10,6 +10,13 @@ function Write-HarnessConfig {
         [string[]]$ResourceDictionary = @(),
         # 业务程序集的完整路径；写入时只留文件名（不含扩展名）。
         [string[]]$AssemblyPath = @(),
+        # Rust / GPUI 宿主字段
+        [string]$CargoManifest,
+        [string]$Package,
+        [string]$ViewFactory,
+        [string]$AssetsFactory,
+        [string[]]$Features = @(),
+        [string]$TargetDir,
         $Steps,
         [bool]$ContinueOnError,
         [string]$Animations
@@ -25,6 +32,14 @@ function Write-HarnessConfig {
         steps = $Steps
         continueOnError = [bool]$ContinueOnError
         animations = $Animations
+    }
+    if ($Stack -eq 'gpui') {
+        $config.cargoManifest = if ($CargoManifest) { $CargoManifest } else { $null }
+        $config.package = if ($Package) { $Package } else { $null }
+        $config.viewFactory = if ($ViewFactory) { $ViewFactory } else { $null }
+        $config.assetsFactory = if ($AssetsFactory) { $AssetsFactory } else { $null }
+        $config.features = @($Features)
+        $config.targetDir = if ($TargetDir) { $TargetDir } else { $null }
     }
     [IO.File]::WriteAllText($Path, ($config | ConvertTo-Json -Depth 8), [Text.UTF8Encoding]::new($false))
 }

@@ -1,4 +1,4 @@
-#requires -Version 7.0
+﻿#requires -Version 7.0
 # 技术栈判定与 Avalonia 宿主推断的单一 module。
 # 判定：显式 -Stack 优先；未指定时按程序集的 AssemblyRef 识别 Avalonia / WPF / WinForms，
 # Avalonia 与 WPF 同时出现则报错（WPF 程序常顺带引用 WinForms，保持旧行为）。
@@ -9,31 +9,39 @@
 # 技术栈清单与能力表：ValidateSet、渲染前的参数门禁、宿主目录都以此为唯一来源。
 # 以前同一组限制分散在 render.ps1 / new-agent-harness.ps1 / Steps.ps1 三处 if 与一个宿主目录 switch，
 # 加新栈或改限制时极易只改一处（new-agent-harness 的 default 分支还会静默回落成 WPF 宿主）。
-$script:AgentRenderStacks = @('wpf', 'avalonia', 'winforms')
+$script:AgentRenderStacks = @('wpf', 'avalonia', 'winforms', 'gpui')
 
 function Get-AgentRenderStackProfile([string]$Stack) {
     switch ("$Stack".ToLowerInvariant()) {
         'wpf' {
             return [pscustomobject]@{
-                Stack = 'wpf'; DisplayName = 'WPF'; HostDir = 'wpf'
+                Stack = 'wpf'; DisplayName = 'WPF'; HostDir = 'wpf'; BuildSystem = 'dotnet'
                 SupportsXaml = $true; SupportsResourceDictionary = $true; SupportsPackDictionary = $true
-                SupportsWindowHost = $true; SupportsSteps = $true; SupportsDarkTheme = $true
+                SupportsWindowHost = $true; SupportsSteps = $true; SupportsDarkTheme = $true; SupportsBindingTrace = $true
             }
         }
         'avalonia' {
             return [pscustomobject]@{
-                Stack = 'avalonia'; DisplayName = 'Avalonia'; HostDir = 'avalonia'
+                Stack = 'avalonia'; DisplayName = 'Avalonia'; HostDir = 'avalonia'; BuildSystem = 'dotnet'
                 # 资源字典走 avares:// 或文件路径；WPF 的 pack:// 由脚本层直接拒绝。
                 SupportsXaml = $true; SupportsResourceDictionary = $true; SupportsPackDictionary = $false
-                SupportsWindowHost = $false; SupportsSteps = $false; SupportsDarkTheme = $true
+                SupportsWindowHost = $false; SupportsSteps = $false; SupportsDarkTheme = $true; SupportsBindingTrace = $true
             }
         }
         'winforms' {
             return [pscustomobject]@{
-                Stack = 'winforms'; DisplayName = 'WinForms'; HostDir = 'winforms'
+                Stack = 'winforms'; DisplayName = 'WinForms'; HostDir = 'winforms'; BuildSystem = 'dotnet'
                 # WinForms 没有松散 XAML / 资源字典 / 通用主题切换，windowHost 与交互步骤也不支持。
                 SupportsXaml = $false; SupportsResourceDictionary = $false; SupportsPackDictionary = $false
-                SupportsWindowHost = $false; SupportsSteps = $false; SupportsDarkTheme = $false
+                SupportsWindowHost = $false; SupportsSteps = $false; SupportsDarkTheme = $false; SupportsBindingTrace = $true
+            }
+        }
+        'gpui' {
+            return [pscustomobject]@{
+                Stack = 'gpui'; DisplayName = 'GPUI (Rust)'; HostDir = 'gpui'; BuildSystem = 'cargo'
+                # GPUI 为 Rust 编译期强类型 UI：无 XAML / 资源字典 / 运行时绑定跟踪；通过屏外 PopUp 窗口截图。
+                SupportsXaml = $false; SupportsResourceDictionary = $false; SupportsPackDictionary = $false
+                SupportsWindowHost = $false; SupportsSteps = $false; SupportsDarkTheme = $true; SupportsBindingTrace = $false
             }
         }
         default { throw "未知技术栈：$Stack（可选 $($script:AgentRenderStacks -join ' / ')）" }
@@ -66,12 +74,13 @@ function Get-AssemblyReferences([string]$Path) {
     finally { $stream.Dispose() }
 }
 
-function Get-AgentRenderStack([string[]]$AssemblyPath, [string]$RequestedStack) {
+function Get-AgentRenderStack([string[]]$AssemblyPath, [string]$RequestedStack, [string]$CargoManifest) {
     if ($RequestedStack) {
         $requested = $RequestedStack.ToLowerInvariant()
-        if ($requested -notin 'wpf', 'avalonia', 'winforms') { throw "未知的技术栈 $RequestedStack：只支持 wpf、avalonia、winforms。" }
+        if ($requested -notin $script:AgentRenderStacks) { throw "未知的技术栈 $RequestedStack：只支持 $($script:AgentRenderStacks -join '、')。" }
         return $requested
     }
+    if ($CargoManifest) { return 'gpui' }
     $avalonia = [Collections.Generic.List[string]]::new()
     $wpf = [Collections.Generic.List[string]]::new()
     $winforms = [Collections.Generic.List[string]]::new()

@@ -1,4 +1,4 @@
-#requires -Version 7.0
+﻿#requires -Version 7.0
 # 一步渲染：生成（或复用缓存的）宿主工程并渲染，最后输出 summary JSON。
 # 适合免代码接入（-ViewType / -Xaml）；需要定制 ViewFactory.cs 时改用 new-agent-harness.ps1 + invoke-agent-render.ps1。
 #
@@ -13,15 +13,22 @@
 [CmdletBinding()]
 param(
     [string[]]$AssemblyPath = @(),
-    [ValidateSet('wpf', 'avalonia', 'winforms')][string]$Stack,
+    [ValidateSet('wpf', 'avalonia', 'winforms', 'gpui')][string]$Stack,
     [string]$ViewType,
     [string]$Xaml,
     [string]$DataContextType,
     # 无参静态工厂方法 "Namespace.Type.Method"，与 -DataContextType 二选一。
     [string]$DataContextFactory,
     [string[]]$ResourceDictionary = @(),
-    # 替换生成工程中 ViewFactory.cs 的文件（业务仓库中受版本管理的预览工厂）。
+    # 替换生成工程中 ViewFactory.cs（或 GPUI 的 view_factory.rs）的文件。
     [string]$FactoryFile,
+    # Rust / GPUI 业务工程参数：Cargo.toml 路径、package 名称、视图工厂函数路径、可选 AssetSource 表达式与 features。
+    [string]$CargoManifest,
+    [string]$Package,
+    [string]$ViewFactory,
+    [string]$AssetsFactory,
+    [string[]]$Features = @(),
+    [switch]$NoDefaultFeatures,
     [string]$Preset,
     [string]$Config,
     [switch]$Build,
@@ -94,6 +101,7 @@ if ($Preset -or $Config -or $Build) {
     $mapping = [ordered]@{
         stack = 'Stack', $false; assemblyPaths = 'AssemblyPath', $true; viewType = 'ViewType', $false; xaml = 'Xaml', $true; dataContextType = 'DataContextType', $false
         dataContextFactory = 'DataContextFactory', $false; factoryFile = 'FactoryFile', $true; resourceDictionaries = 'ResourceDictionary', $true
+        cargoManifest = 'CargoManifest', $true; package = 'Package', $false; viewFactory = 'ViewFactory', $false; assetsFactory = 'AssetsFactory', $false; features = 'Features', $false; noDefaultFeatures = 'NoDefaultFeatures', $false
         targetFramework = 'TargetFramework', $false; platform = 'Platform', $false; themes = 'Theme', $false; sizes = 'Size', $false; dpis = 'Dpi', $false
         width = 'Width', $false; height = 'Height', $false; background = 'Background', $false; windowHost = 'WindowHost', $false; element = 'Element', $false
         steps = 'Steps', $false; continueOnError = 'ContinueOnError', $false; animations = 'Animations', $false
@@ -108,8 +116,8 @@ if ($Preset -or $Config -or $Build) {
         $parameter, $isPath = $mapping[$key]
         if (-not $settings.ContainsKey($key) -or $overridden.Contains($parameter)) { continue }
         $value = $settings[$key]
-        if ($isPath) { $value = @($value | ForEach-Object { & $resolve $_ }); if ($parameter -in 'Xaml', 'FactoryFile') { $value = $value[0] } }
-        if ($parameter -in 'WindowHost', 'ContinueOnError') { $value = [switch][bool]$value }
+        if ($isPath) { $value = @($value | ForEach-Object { & $resolve $_ }); if ($parameter -in 'Xaml', 'FactoryFile', 'CargoManifest') { $value = $value[0] } }
+        if ($parameter -in 'WindowHost', 'ContinueOnError', 'NoDefaultFeatures') { $value = [switch][bool]$value }
         # 预设中的步骤是 JSON 数组，转回字符串交给 -Steps。
         if ($parameter -eq 'Steps') { $value = ConvertTo-Json -InputObject @($value) -Depth 12 -Compress }
         Set-Variable -Name $parameter -Value $value
@@ -117,11 +125,16 @@ if ($Preset -or $Config -or $Build) {
 
     if ($Build) {
         # build 为参数数组（不经过 shell），如 ["dotnet", "build", "src/MyApp/MyApp.csproj", "-c", "Debug"]。
+        # GPUI 宿主直接从源码 cargo build，未配置 build 命令时跳过外部构建步骤。
         $buildCommand = @($settings.build)
-        if (-not $buildCommand -or -not $buildCommand[0]) { throw "$Config 没有为 $Preset 配置 build 命令。" }
-        # 必须在解析 -AssemblyPath 之前构建（预设里的程序集很可能刚刚才生成），所以用独立锁而不是缓存宿主的锁。
-        $buildLockWait = if ($PSBoundParameters.ContainsKey('LockTimeoutSeconds')) { $LockTimeoutSeconds } else { 1800 }
-        Invoke-BusinessBuild
+        if ($buildCommand -and $buildCommand[0]) {
+            # 必须在解析 -AssemblyPath 之前构建（预设里的程序集很可能刚刚才生成），所以用独立锁而不是缓存宿主的锁。
+            $buildLockWait = if ($PSBoundParameters.ContainsKey('LockTimeoutSeconds')) { $LockTimeoutSeconds } else { 1800 }
+            Invoke-BusinessBuild
+        }
+        elseif ($Stack -ne 'gpui' -and -not $CargoManifest) {
+            throw "$Config 没有为 $Preset 配置 build 命令。"
+        }
     }
 }
 
@@ -130,9 +143,10 @@ if ($DataContextType -and $DataContextFactory) { throw '-DataContextType 与 -Da
 if (($DataContextType -or $DataContextFactory) -and -not ($ViewType -or $Xaml)) { throw '-DataContextType / -DataContextFactory 需要配合 -ViewType 或 -Xaml。' }
 if ($Xaml) { $Xaml = (Resolve-Path -LiteralPath $Xaml).ProviderPath }
 if ($FactoryFile) { $FactoryFile = (Resolve-Path -LiteralPath $FactoryFile).ProviderPath }
+if ($CargoManifest) { $CargoManifest = (Resolve-Path -LiteralPath $CargoManifest).ProviderPath }
 $assemblies = @($AssemblyPath | ForEach-Object { (Resolve-Path -LiteralPath $_).ProviderPath })
 . (Join-Path $PSScriptRoot 'Stack.ps1')
-$Stack = Get-AgentRenderStack $assemblies $Stack
+$Stack = Get-AgentRenderStack $assemblies $Stack $CargoManifest
 # 能力门禁统一读能力表（Stack.ps1）：宿主还不支持的东西在生成工程前就拒绝，不浪费一次构建。
 $profile = Get-AgentRenderStackProfile $Stack
 if (-not $profile.SupportsPackDictionary -and @($ResourceDictionary | Where-Object { $_ -match '^pack:' }).Count -gt 0) {
@@ -151,6 +165,14 @@ $generator = Join-Path $PSScriptRoot 'new-agent-harness.ps1'
 $renderer = Join-Path $PSScriptRoot 'invoke-agent-render.ps1'
 $generate = @{ AssemblyPath = $assemblies; Stack = $Stack; ViewType = $ViewType; Xaml = $Xaml; DataContextType = $DataContextType; DataContextFactory = $DataContextFactory
     ResourceDictionary = $ResourceDictionary; FactoryFile = $FactoryFile; Steps = $Steps; ContinueOnError = $ContinueOnError; Animations = $Animations }
+if ($profile.BuildSystem -eq 'cargo') {
+    if ($CargoManifest) { $generate.CargoManifest = $CargoManifest }
+    if ($Package) { $generate.Package = $Package }
+    if ($ViewFactory) { $generate.ViewFactory = $ViewFactory }
+    if ($AssetsFactory) { $generate.AssetsFactory = $AssetsFactory }
+    if (@($Features).Count -gt 0) { $generate.Features = $Features }
+    if ($NoDefaultFeatures) { $generate.NoDefaultFeatures = $true }
+}
 if ($TargetFramework) { $generate.TargetFramework = $TargetFramework }
 if ($Platform) { $generate.Platform = $Platform }
 $render = @{ Background = $Background; WindowHost = $WindowHost; TimeoutSeconds = $TimeoutSeconds }
@@ -224,16 +246,27 @@ if ($NoCache) {
 
 # 缓存键、构建戳与过期清理在 Cache.ps1 中统一维护。
 . (Join-Path $PSScriptRoot 'Cache.ps1')
-$assetDirs = @((Join-Path $PSScriptRoot "..\assets\$Stack"), (Join-Path $PSScriptRoot '..\assets\shared')) |
-    ForEach-Object { [IO.Path]::GetFullPath($_) } # 相对路径按调用方当前位置解析，哈希不到任何模板文件（缓存就不会因模板改动失效）
-# 缓存键用推断出的宿主设置（TFM / 位数 / Avalonia 包版本），不用原始参数：
-# 省略参数与显式传同一值、大小写不同、以及改了推断规则的脚本发布后，都不应该复用旧宿主。
-$hostInfo = if ($Stack -eq 'avalonia') { Get-AvaloniaHostInfo $assemblies $TargetFramework $Platform }
-    else { Get-HostFrameworks $assemblies $TargetFramework $Platform }
 # 编排脚本与 VERSION 也进键：改了 Stack / HostFrameworks / Steps 等逻辑后，缓存的宿主随之失效。
 $toolScripts = @(Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.ps1' -File | ForEach-Object FullName) +
     @([IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\VERSION')))
-$key = Get-WpfRenderCacheKey $generator $assetDirs $hostInfo.TargetFramework $hostInfo.Platform "$($hostInfo.AvaloniaVersion)" "$FactoryFile" $assemblies $toolScripts
+$isCargoStack = $profile.BuildSystem -eq 'cargo'
+if ($isCargoStack) {
+    . (Join-Path $PSScriptRoot 'CargoHost.ps1')
+    $cargoInfo = Get-CargoHostInfo $CargoManifest $Package $Features ([bool]$NoDefaultFeatures)
+    $assetDirs = @([IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\assets\gpui')))
+    $cargoKeyParts = "pkg=$($cargoInfo.PackageName)|vf=$ViewFactory|af=$AssetsFactory|feat=$($Features -join ',')|ndef=$([bool]$NoDefaultFeatures)"
+    $cargoInputs = @(if ($cargoInfo.ManifestPath) { $cargoInfo.ManifestPath } else { @() })
+    $key = Get-WpfRenderCacheKey $generator $assetDirs 'rust' $cargoKeyParts "$($cargoInfo.GpuiVersion)" "$FactoryFile" $cargoInputs $toolScripts
+}
+else {
+    $assetDirs = @((Join-Path $PSScriptRoot "..\assets\$Stack"), (Join-Path $PSScriptRoot '..\assets\shared')) |
+        ForEach-Object { [IO.Path]::GetFullPath($_) } # 相对路径按调用方当前位置解析，哈希不到任何模板文件（缓存就不会因模板改动失效）
+    # 缓存键用推断出的宿主设置（TFM / 位数 / Avalonia 包版本），不用原始参数：
+    # 省略参数与显式传同一值、大小写不同、以及改了推断规则的脚本发布后，都不应该复用旧宿主。
+    $hostInfo = if ($Stack -eq 'avalonia') { Get-AvaloniaHostInfo $assemblies $TargetFramework $Platform }
+        else { Get-HostFrameworks $assemblies $TargetFramework $Platform }
+    $key = Get-WpfRenderCacheKey $generator $assetDirs $hostInfo.TargetFramework $hostInfo.Platform "$($hostInfo.AvaloniaVersion)" "$FactoryFile" $assemblies $toolScripts
+}
 $workDir = Join-Path $CacheRoot $key
 $null = New-Item -ItemType Directory -Path $CacheRoot -Force
 
@@ -248,37 +281,61 @@ try {
     $stampPath = Join-Path $workDir 'cache.json'
     # 立即标记为“正在使用”，避免其他进程按过期时间清理这个目录。
     if (Test-Path -LiteralPath $stampPath) { (Get-Item -LiteralPath $stampPath).LastWriteTime = Get-Date }
-    # 构建会连同依赖一起复制，所以记录业务程序集所在目录中全部 dll / exe 的大小与修改时间；
-    # ViewFactory.cs 编进宿主：内容变化时需要重新构建。
-    $factorySource = if ($FactoryFile) { $FactoryFile } else { Join-Path $PSScriptRoot "..\assets\$Stack\ViewFactory.cs" }
-    $stamps = Get-WpfRenderBuildStamps $assemblies $factorySource
+    $stamps = @()
     $noBuild = $false
-    $projectPath = Join-Path $workDir 'RenderHarness.csproj'
-    if (Test-Path -LiteralPath $projectPath) {
-        $cache = if (Test-Path -LiteralPath $stampPath) { try { Get-Content -LiteralPath $stampPath -Raw | ConvertFrom-Json } catch { $null } }
-        $noBuild = $cache -and $cache.built -and ((@($cache.stamps) -join "`n") -eq ($stamps -join "`n"))
-        if (-not $noBuild) {
-            # 程序集路径不变但 TFM / 位数变了（如 4.6.1 升级到 4.8、切换“首选 32 位”）：缓存工程中的设置已过时，需要重新生成。
-            $current = ([xml](Get-Content -LiteralPath $projectPath -Raw)).Project.PropertyGroup
-            # Avalonia：业务程序集升级了引用的 Avalonia 版本时，缓存工程中的包版本也已过时。
-            $avaloniaStale = $Stack -eq 'avalonia' -and $hostInfo.AvaloniaVersion -and
-                -not (Select-String -LiteralPath $projectPath -SimpleMatch "Include=`"Avalonia`" Version=`"$($hostInfo.AvaloniaVersion)`"" -Quiet)
-            if ("$($current.TargetFramework)".Trim() -ne $hostInfo.TargetFramework -or "$($current.PlatformTarget)".Trim() -ne $hostInfo.Platform -or $avaloniaStale) {
-                Remove-Item -LiteralPath $workDir -Recurse -Force
+    if ($isCargoStack) {
+        $cargoTomlPath = Join-Path $workDir 'Cargo.toml'
+        if (Test-Path -LiteralPath $cargoTomlPath) {
+            . (Join-Path $PSScriptRoot 'HarnessConfig.ps1')
+            Write-HarnessConfig -Path (Join-Path $workDir 'harness.json') -Stack 'gpui' -CargoManifest $cargoInfo.ManifestPath `
+                -Package $cargoInfo.PackageName -ViewFactory $ViewFactory -AssetsFactory $AssetsFactory -Features $cargoInfo.Features `
+                -TargetDir $cargoInfo.TargetDir -Steps $normalizedSteps -ContinueOnError $ContinueOnError -Animations $Animations
+            if ($cargoInfo.LockPath -and (Test-Path -LiteralPath $cargoInfo.LockPath)) {
+                Copy-Item -LiteralPath $cargoInfo.LockPath -Destination (Join-Path $workDir 'Cargo.lock') -Force
+            }
+            if ($FactoryFile) {
+                Copy-Item -LiteralPath $FactoryFile -Destination (Join-Path $workDir 'src\view_factory.rs') -Force
             }
         }
-    }
-    if (Test-Path -LiteralPath $projectPath) {
-        # 视图配置只影响 harness.json，不需要重新构建。
-        . (Join-Path $PSScriptRoot 'HarnessConfig.ps1')
-        Write-HarnessConfig -Path (Join-Path $workDir 'harness.json') -Stack $Stack -ViewType $ViewType -Xaml $Xaml `
-            -DataContextType $DataContextType -DataContextFactory $DataContextFactory -ResourceDictionary $ResourceDictionary `
-            -AssemblyPath $assemblies -Steps $normalizedSteps -ContinueOnError $ContinueOnError -Animations $Animations
-        Copy-Item -LiteralPath $factorySource -Destination (Join-Path $workDir 'ViewFactory.cs') -Force
+        else {
+            if (Test-Path -LiteralPath $workDir) { Remove-Item -LiteralPath $workDir -Recurse -Force }
+            $null = & $generator @generate -WorkDir $workDir
+        }
+        # Cargo 自带精确增量编译：每次让 cargo build 检查 .rs 变更，未改动时不到 1 秒；多组合矩阵仅首次构建。
+        $noBuild = $false
     }
     else {
-        if (Test-Path -LiteralPath $workDir) { Remove-Item -LiteralPath $workDir -Recurse -Force } # 上次生成中断留下的残缺目录
-        $null = & $generator @generate -WorkDir $workDir
+        # 构建会连同依赖一起复制，所以记录业务程序集所在目录中全部 dll / exe 的大小与修改时间；
+        # ViewFactory.cs 编进宿主：内容变化时需要重新构建。
+        $factorySource = if ($FactoryFile) { $FactoryFile } else { Join-Path $PSScriptRoot "..\assets\$Stack\ViewFactory.cs" }
+        $stamps = Get-WpfRenderBuildStamps $assemblies $factorySource
+        $projectPath = Join-Path $workDir 'RenderHarness.csproj'
+        if (Test-Path -LiteralPath $projectPath) {
+            $cache = if (Test-Path -LiteralPath $stampPath) { try { Get-Content -LiteralPath $stampPath -Raw | ConvertFrom-Json } catch { $null } }
+            $noBuild = $cache -and $cache.built -and ((@($cache.stamps) -join "`n") -eq ($stamps -join "`n"))
+            if (-not $noBuild) {
+                # 程序集路径不变但 TFM / 位数变了（如 4.6.1 升级到 4.8、切换“首选 32 位”）：缓存工程中的设置已过时，需要重新生成。
+                $current = ([xml](Get-Content -LiteralPath $projectPath -Raw)).Project.PropertyGroup
+                # Avalonia：业务程序集升级了引用的 Avalonia 版本时，缓存工程中的包版本也已过时。
+                $avaloniaStale = $Stack -eq 'avalonia' -and $hostInfo.AvaloniaVersion -and
+                    -not (Select-String -LiteralPath $projectPath -SimpleMatch "Include=`"Avalonia`" Version=`"$($hostInfo.AvaloniaVersion)`"" -Quiet)
+                if ("$($current.TargetFramework)".Trim() -ne $hostInfo.TargetFramework -or "$($current.PlatformTarget)".Trim() -ne $hostInfo.Platform -or $avaloniaStale) {
+                    Remove-Item -LiteralPath $workDir -Recurse -Force
+                }
+            }
+        }
+        if (Test-Path -LiteralPath $projectPath) {
+            # 视图配置只影响 harness.json，不需要重新构建。
+            . (Join-Path $PSScriptRoot 'HarnessConfig.ps1')
+            Write-HarnessConfig -Path (Join-Path $workDir 'harness.json') -Stack $Stack -ViewType $ViewType -Xaml $Xaml `
+                -DataContextType $DataContextType -DataContextFactory $DataContextFactory -ResourceDictionary $ResourceDictionary `
+                -AssemblyPath $assemblies -Steps $normalizedSteps -ContinueOnError $ContinueOnError -Animations $Animations
+            Copy-Item -LiteralPath $factorySource -Destination (Join-Path $workDir 'ViewFactory.cs') -Force
+        }
+        else {
+            if (Test-Path -LiteralPath $workDir) { Remove-Item -LiteralPath $workDir -Recurse -Force } # 上次生成中断留下的残缺目录
+            $null = & $generator @generate -WorkDir $workDir
+        }
     }
 
     $run = Invoke-Combos $workDir $noBuild

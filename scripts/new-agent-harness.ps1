@@ -1,11 +1,11 @@
-#requires -Version 7.0
+﻿#requires -Version 7.0
 [CmdletBinding()]
 param(
     # .NET Framework 4.7.2 / 4.8 / 4.8.1，或 .NET 5 及以上的 -windows TFM（可带平台版本）。
     # 省略时按 -AssemblyPath 的 TargetFrameworkAttribute 推断，没有业务程序集时为 net8.0-windows。
     [ValidatePattern('^(net472|net48|net481|net([5-9]|[1-9][0-9])\.0(-windows([0-9]+(\.[0-9]+){1,3})?)?)$')]
     [string]$TargetFramework,
-    [ValidateSet('wpf', 'avalonia', 'winforms')][string]$Stack = 'wpf',
+    [ValidateSet('wpf', 'avalonia', 'winforms', 'gpui')][string]$Stack = 'wpf',
     # 省略时按 -AssemblyPath 的 PE 头推断：存在仅 x86 / x64 的程序集就跟随它，否则 AnyCPU。
     [ValidateSet('AnyCPU', 'x86', 'x64', 'ARM64')]
     [string]$Platform,
@@ -18,8 +18,15 @@ param(
     # 无参静态工厂方法 "Namespace.Type.Method"，与 -DataContextType 二选一。
     [string]$DataContextFactory,
     [string[]]$ResourceDictionary = @(),
-    # 用这个文件替换生成工程中的 ViewFactory.cs（业务仓库中受版本管理的预览工厂）。
+    # 用这个文件替换生成工程中的 ViewFactory.cs（或 GPUI 的 view_factory.rs）。
     [string]$FactoryFile,
+    # Rust / GPUI 宿主参数：业务 Cargo.toml 路径、package 名称、视图工厂函数路径、可选 AssetSource 表达式与 Cargo features。
+    [string]$CargoManifest,
+    [string]$Package,
+    [string]$ViewFactory,
+    [string]$AssetsFactory,
+    [string[]]$Features = @(),
+    [switch]$NoDefaultFeatures,
     # 交互步骤：JSON 数组字符串或文件路径（见 docs/design/interaction-steps.md），写入 harness.json，改动无需重新构建。
     [string]$Steps,
     # 某步失败后继续执行其余步骤（默认停止）。
@@ -30,7 +37,7 @@ param(
     [switch]$InferOnly
 )
 $ErrorActionPreference = 'Stop'
-if (-not $IsWindows -and $Stack -in 'wpf', 'winforms') { throw 'WPF / WinForms 渲染需要 Windows。' }
+if (-not $IsWindows -and $Stack -in 'wpf', 'winforms', 'gpui') { throw 'WPF / WinForms / GPUI 渲染需要 Windows。' }
 if ($Stack -eq 'avalonia' -and $TargetFramework -and $TargetFramework -like 'net*-windows*') { throw 'Avalonia 宿主使用不带 -windows 的 TFM，例如 net8.0。' }
 # 能力门禁与渲染器同源（Stack.ps1 的能力表）：生成工程前就拒绝，避免生成一个注定失败的宿主。
 if (-not (Get-Command Get-AgentRenderStackProfile -ErrorAction SilentlyContinue)) { . (Join-Path $PSScriptRoot 'Stack.ps1') }
@@ -51,6 +58,25 @@ $ResourceDictionary = @($ResourceDictionary | ForEach-Object {
             -not (Test-Path -LiteralPath $_.Replace('{theme}', 'light'))) { $_ }
         else { $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($_) }
     })
+
+# Cargo / GPUI 技术栈：生成独立 Cargo 工程，直接源码链接业务 crate，不生成 .csproj。
+if ($profile.BuildSystem -eq 'cargo') {
+    . (Join-Path $PSScriptRoot 'CargoHost.ps1')
+    $hostInfo = Get-CargoHostInfo $CargoManifest $Package $Features ([bool]$NoDefaultFeatures)
+    if ($InferOnly) {
+        return [pscustomobject]@{
+            TargetFramework = 'rust'; Platform = 'x64'; AvaloniaVersion = $null
+            TargetDir = $hostInfo.TargetDir; PackageName = $hostInfo.PackageName
+        }
+    }
+    if (-not $WorkDir) {
+        $WorkDir = Join-Path ([IO.Path]::GetTempPath()) ('agent-render-' + [guid]::NewGuid().ToString('N'))
+    }
+    $WorkDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($WorkDir)
+    if (Test-Path -LiteralPath $WorkDir) { throw "拒绝覆盖已有目录：$WorkDir" }
+    return New-CargoHarness -WorkDir $WorkDir -HostInfo $hostInfo -ViewFactory $ViewFactory -AssetsFactory $AssetsFactory `
+        -FactoryFile $FactoryFile -Steps $normalizedSteps -ContinueOnError $ContinueOnError -Animations $Animations
+}
 
 # WPF / WinForms 宿主需要 WindowsDesktop TFM 推断；Avalonia 宿主使用普通 .NET TFM，默认 net8.0。
 $avaloniaVersion = $null

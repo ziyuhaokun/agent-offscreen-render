@@ -1,13 +1,13 @@
 ---
 name: agent-render
-description: 在独立临时进程中把真实 WPF UserControl、Page、Window、松散 XAML，Avalonia Control / AXAML，或 WinForms 的 UserControl / Form 离屏渲染成 PNG，同时返回绑定错误、布局问题、实际尺寸与 DPI 摘要，用于界面预览、布局 / 主题 / 数据绑定检查和视觉回归。用户要渲染、截图、预览 WPF / Avalonia / WinForms / XAML / AXAML 界面，或对比改动前后效果时使用（render, screenshot, preview, WPF visual regression, WinForms screenshot）。不适用于 WinUI、UWP、MAUI。
+description: 在独立临时进程中把真实 WPF UserControl、Page、Window、松散 XAML，Avalonia Control / AXAML，WinForms UserControl / Form，或 Rust GPUI 视图离屏渲染成 PNG，同时返回绑定错误、布局问题、实际尺寸与 DPI 摘要，用于界面预览、布局 / 主题 / 数据绑定检查和视觉回归。用户要渲染、截图、预览 WPF / Avalonia / WinForms / GPUI / Rust / XAML / AXAML 界面，或对比改动前后效果时使用（render, screenshot, preview, WPF visual regression, WinForms screenshot, GPUI screenshot）。不适用于 WinUI、UWP、MAUI。
 ---
 
 # Agent 多技术栈离屏渲染
 
-**给 AI 一双看 WPF / Avalonia / WinForms 的眼睛。**
+**给 AI 一双看 WPF / Avalonia / WinForms / Rust GPUI 的眼睛。**
 
-在独立临时进程中创建 WPF、Avalonia 或 WinForms 的控件，输出 PNG；使用真实控件、真实样式和确定的样例数据，不启动业务程序。渲染需要 Windows；WPF 的 `windowHost` 还需要交互式桌面会话。
+在独立临时进程中创建 WPF、Avalonia、WinForms 或 Rust GPUI 的界面，输出 PNG；使用真实控件、真实样式和确定的样例数据，不启动业务程序。渲染需要 Windows；WPF 的 `windowHost` 与 GPUI 离屏弹窗截图还需要交互式桌面会话。
 
 ## 仓库根
 
@@ -49,6 +49,8 @@ Skill 被单独复制到其他目录时必须设置 `AGENT_RENDER_ROOT`；不要
 Avalonia 只支持初始截图、主题 / 尺寸 / DPI、绑定与布局检查、元素截图和快照对比；不支持 `windowHost` 与交互步骤，传 `steps` 会明确失败而不会静默跳过。
 
 WinForms 同样只支持初始截图、尺寸 / DPI、绑定与布局检查、元素截图和快照对比：只支持 `light` 主题，传 `theme: dark`、`steps`、`xaml`、`resourceDictionaries` 或 `windowHost` 都会明确失败；视图用 `viewType` 指定 `UserControl` / `Form`，预览数据注入到视图里 `DataSource` 为空或指向该类型的 `BindingSource`。限制：`DrawToBitmap` 画不出 `RichTextBox`、`WebBrowser`、ActiveX 等原生内容；绑定成员写错时会被**摘掉并记为绑定问题**（退出码 2，不会弄崩这次渲染），只有 `Load` 里才添加的坏绑定无法先摘掉，会让整次渲染失败；数据源还没赋值（`BindingSource.DataSource` 为空）的绑定会被跳过并保持未解析，不报成绑定问题；请求的 DPI 只把位图按比例放大，布局仍按 96 DPI。
+
+Rust / GPUI（`stack: "gpui"` 或传入 `cargoManifest`）：宿主在缓存目录生成独立 Cargo 工程，直接源码链接业务 crate（复用业务 workspace 的 `target` 目录），通过屏外无焦点 `PopUp` 窗口 + `PrintWindow(PW_CLIENTONLY | PW_RENDERFULLCONTENT)` 截图。使用 `cargoManifest`、`package`、`viewFactory`（`fn(&str, &mut Window, &mut App) -> AnyView`），可选 `assetsFactory`、`features`、`noDefaultFeatures`（用于跳过训练 / CUDA 等重型非 UI 特性）与 `factoryFile`（`view_factory.rs`）。支持 `light` / `dark` 主题、尺寸、多组合矩阵与快照对比；不支持 `xaml`、`resourceDictionaries`、`windowHost`、`steps` 与 `element` 裁剪；Rust 为编译期强类型，无运行时绑定错误（`bindingTraceVerified` 为 `null`）。
 
 `self_test` 用于首次安装、工具或 Windows Desktop Runtime 变化、`failed:start`，或怀疑环境异常时；不要每次改 UI 都运行。
 

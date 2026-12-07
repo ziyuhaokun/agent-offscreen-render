@@ -1,4 +1,4 @@
-#requires -Version 7.0
+﻿#requires -Version 7.0
 # 宿主缓存的键、构建戳与过期清理 —— render.ps1 使用，缓存策略只在这里定义。
 # 策略：同一组 程序集路径 + TFM + 位数 + 工具版本 复用 %TEMP%\agent-render-cache 下的同一宿主；
 # 缓存目录名为 16 位十六进制键；同一键的并发渲染由 Local\agent-render-<键> 互斥量保护（render.ps1 持有）。
@@ -11,7 +11,9 @@
 function Get-WpfRenderCacheKey([string]$GeneratorPath, [string[]]$AssetsDirs,
     [string]$TargetFramework, [string]$Platform, [string]$AvaloniaVersion, [string]$FactoryFile, [string[]]$AssemblyPaths,
     [string[]]$ToolScripts = @()) {
-    $toolFiles = @($GeneratorPath) + @($AssetsDirs | ForEach-Object { Get-ChildItem -LiteralPath $_ -Filter '*.cs' } | Sort-Object FullName | ForEach-Object FullName) +
+    $toolFiles = @($GeneratorPath) + @($AssetsDirs | ForEach-Object {
+            Get-ChildItem -LiteralPath $_ -File -Recurse | Where-Object { $_.Extension -in '.cs', '.rs', '.toml' -and $_.FullName -notmatch '\\target\\' }
+        } | Sort-Object FullName | ForEach-Object FullName) +
         @($ToolScripts | Sort-Object)
     $keySource = [Text.StringBuilder]::new()
     foreach ($file in $toolFiles) { $null = $keySource.AppendLine((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash) }
@@ -41,7 +43,8 @@ function Remove-ExpiredWpfRenderCache([string]$CacheRoot, [string]$CurrentWorkDi
         if ($dir.FullName -eq $CurrentWorkDir -or $dir.Name -notmatch '^[0-9a-f]{16}$') { continue }
         $stamp = Join-Path $dir.FullName 'cache.json'
         $hasStamp = Test-Path -LiteralPath $stamp
-        if (-not $hasStamp -and -not (Test-Path -LiteralPath (Join-Path $dir.FullName 'RenderHarness.csproj'))) { continue }
+        if (-not $hasStamp -and -not (Test-Path -LiteralPath (Join-Path $dir.FullName 'RenderHarness.csproj')) -and
+            -not (Test-Path -LiteralPath (Join-Path $dir.FullName 'Cargo.toml'))) { continue }
         $lastUsed = if ($hasStamp) { (Get-Item -LiteralPath $stamp).LastWriteTime } else { $dir.LastWriteTime }
         if ($lastUsed -ge $cutoff) { continue }
         $lock = [Threading.Mutex]::new($false, "Local\agent-render-$($dir.Name)")
